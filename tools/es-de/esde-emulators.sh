@@ -20,7 +20,11 @@
 #           already is used as it is. A missing one is downloaded: the
 #           latest release's AppImage from the emulator's own site
 #           (emulators.tsv), checked (SHA-256 / SHA-1 / size, as
-#           published) and saved in the app folder, where ES-DE finds it.
+#           published) and saved in the app folder, where ES-DE finds it
+#           (a project with no AppImage: its program from the release
+#           archive, in the subfolder ES-DE looks in). With no download,
+#           the distribution's package emulators.tsv names, else the
+#           Flatpak ES-DE's find rules name (from Flathub, for your user).
 #           RetroArch (ES-DE's default for many systems) is its AppImage
 #           from libretro's buildbot (HTTPS only: no checksum is published;
 #           Curator remembers each version's SHA-256), else the system's
@@ -136,14 +140,39 @@ static_dirs() {
 
 # ---------------------------------------------------------------- the registry
 
-# reg <NAME> - sets R_API R_RE R_CHECK R_FILES R_HOME from emulators.tsv.
+# reg <NAME> - sets R_API R_RE R_CHECK R_FILES R_HOME R_INSTALL R_PKGS from
+# emulators.tsv: its line for this machine, else its line for any ("*").
+# R_API is empty when there's nothing to download.
 reg() {
-    local n a
-    R_API=""
-    while IFS=$'\t' read -r n a R_API R_RE R_CHECK R_FILES R_HOME; do
-        [ "$n" = "$1" ] && [ "$a" = "$ARCH" ] && return 0
+    local n a l line=""
+    while IFS= read -r l; do
+        IFS=$'\t' read -r n a _ <<< "$l"
+        [ "$n" = "$1" ] || continue
+        if [ "$a" = "$ARCH" ]; then line="$l"; break; fi
+        [ "$a" = "*" ] && [ -z "$line" ] && line="$l"
     done < <(grep -v '^#' "$REGISTRY")
-    R_API=""; return 1
+    R_API=""; R_RE=""; R_CHECK="-"; R_FILES="-"; R_HOME=""; R_INSTALL="-"; R_PKGS="-"
+    [ -n "$line" ] || return 1
+    IFS=$'\t' read -r n a R_API R_RE R_CHECK R_FILES R_HOME R_INSTALL R_PKGS <<< "$line"
+    R_INSTALL="${R_INSTALL:--}"; R_PKGS="${R_PKGS:--}"; R_FILES="${R_FILES:--}"
+    [ "$R_API" != "-" ] || R_API=""
+    [ "$R_HOME" != "-" ] || R_HOME=""
+    return 0
+}
+
+# reg_package - R_PKGS's package for this machine's package manager ($PKG)
+reg_package() {
+    local p
+    for p in $R_PKGS; do [[ "$p" == "$PKG="* ]] && { echo "${p#*=}"; return 0; }; done
+    for p in $R_PKGS; do [[ "$p" == "*="* ]] && { echo "${p#*=}"; return 0; }; done
+    return 1
+}
+
+# recorded <kind> <path> [<field>] - a manifest record's field (default:
+# the third), if there's such a record
+recorded() {
+    local m; m="$(esde_manifest)"; [ -f "$m" ] || return 1
+    awk -F'\t' -v k="$1" -v p="$2" -v n="${3:-3}" '$1 == k && $2 == p { v = $n; f = 1 } END { if (f) print v; exit !f }' "$m"
 }
 
 # ours <NAME> - the emulator file Curator downloaded, if it's still there.
@@ -156,22 +185,27 @@ ours() {
 
 safe_url() { case "$1" in https://*|file://*) return 0 ;; esac; return 1; }
 
-# latest <NAME> - sets L_TAG L_NAME L_URL L_SIZE L_SHA256 L_SHA1.
+# latest <NAME> - sets L_TAG L_NAME L_URL L_SIZE L_SHA256 L_SHA1 L_ID.
 latest() {
     local json zre zurl z
     reg "$1" || return 1
     safe_url "$R_API" || { echo "    Unexpected release address for $1: $R_API" >&2; return 1; }
     json="$(curl -fsSL "$R_API")" || { echo "    Couldn't read $1's latest release ($R_API)." >&2; return 1; }
     L_TAG="$(jq -r '.tag_name // empty' <<< "$json")"
-    IFS=$'\t' read -r L_NAME L_URL L_SIZE L_SHA256 < <(jq -r --arg re "$R_RE" '
+    local upd
+    IFS=$'\t' read -r L_NAME L_URL L_SIZE upd L_SHA256 < <(jq -r --arg re "$R_RE" '
         [.assets[]? | select(.name | test($re))][0] // empty
-        | [.name, .browser_download_url, (.size // 0 | tostring), ((.digest // "") | sub("^sha256:"; ""))] | join("\t")' <<< "$json")
+        | [.name, .browser_download_url, (.size // 0 | tostring), (.updated_at // .created_at // "-"),
+           ((.digest // "") | sub("^sha256:"; ""))] | join("\t")' <<< "$json")
     if [ -z "${L_NAME:-}" ] || [ -z "${L_URL:-}" ]; then
-        echo "    $1 $L_TAG has no AppImage for $ARCH." >&2; return 1
+        echo "    $1 $L_TAG has no download for $ARCH." >&2; return 1
     fi
     [[ "$L_NAME" == */* || "$L_NAME" == .* ]] && { echo "    Unexpected file name: $L_NAME" >&2; return 1; }
     safe_url "$L_URL" || { echo "    Unexpected download address: $L_URL" >&2; return 1; }
     [[ "$L_SHA256" =~ ^[0-9a-f]{64}$ ]] || L_SHA256=""
+    # what tells this download from the next one: its digest, else its name
+    # and date (some projects reuse one tag, e.g. "continuous")
+    L_ID="${L_SHA256:-$L_TAG/$L_NAME/$upd}"
     L_SHA1=""
     case "$R_CHECK" in
         zsync:*)
@@ -189,64 +223,204 @@ latest() {
     esac
 }
 
-# fetch <NAME> - downloads the latest release into the app folder; prints
-# the new file's path on the last line.
+# unpack <archive> <dir> - a .zip, .7z or tar archive (bsdtar and GNU tar
+# refuse absolute and ../ paths)
+unpack() {
+    case "$1" in
+        *.7z) ra_unpack "$1" "$2" ;;
+        *.zip) if command -v bsdtar > /dev/null; then bsdtar -xf "$1" -C "$2"; else unzip -q -o "$1" -d "$2"; fi ;;
+        *) if command -v bsdtar > /dev/null; then bsdtar -xf "$1" -C "$2"; else tar -xf "$1" -C "$2"; fi ;;
+    esac
+}
+
+# taken <path> <Curator's copy or ""> - something else is there already
+taken() { [ -e "$1" ] || [ -L "$1" ] || return 1; [ -z "$2" ] || [ "$(readlink -f "$1")" != "$(readlink -f "$2")" ]; }
+
+# make_dir <dir> <NAME> - creates a folder in the app folder, recorded so
+# esde-uninstall.sh removes it once it's empty
+make_dir() {
+    [ -d "$1" ] && return 0
+    mkdir -p "$1" || return 1
+    [ "$(readlink -f "$1")" = "$(readlink -f "$APP_DIR")" ] || manifest_add emudir "$1" "$2"
+}
+
+# place_file <file> <target> <NAME> - puts a downloaded program in place
+place_file() {
+    make_dir "$(dirname "$2")" "$3" || return 1
+    cp "$1" "$2.part" && chmod +x "$2.part" && mv -f "$2.part" "$2" || { rm -f "$2.part"; return 1; }
+}
+
+# place_tree <folder> <target folder> - copies an unpacked release over
+# Curator's earlier copy: files it put there and you haven't changed are
+# replaced, everything else of yours is kept. Each file is recorded.
+place_tree() {
+    local src="$1" dst="$2" f d k p v kept=0
+    local -A rec=()
+    local m; m="$(esde_manifest)"
+    if [ -f "$m" ]; then
+        while IFS=$'\t' read -r k p v; do [ "$k" = emufile ] && rec[$p]="${v%%$'\t'*}"; done < "$m"
+    fi
+    while IFS= read -r -d '' f; do
+        d="$dst/${f#"$src"/}"
+        if [ -e "$d" ] || [ -L "$d" ]; then
+            if ! { [ -f "$d" ] && [ ! -L "$d" ] && [ -n "${rec[$d]:-}" ] && [ "$(sha256sum "$d" | cut -d' ' -f1)" = "${rec[$d]}" ]; }; then
+                kept=$((kept + 1)); continue
+            fi
+        fi
+        mkdir -p "$(dirname "$d")" && cp -a "$f" "$d.part" && mv -f "$d.part" "$d" || { rm -f "$d.part"; return 1; }
+        [ -f "$d" ] && [ ! -L "$d" ] && manifest_add emufile "$d" "$(sha256sum "$d" | cut -d' ' -f1)"
+    done < <(find "$src" -mindepth 1 \( -type f -o -type l \) -print0)
+    [ "$kept" -eq 0 ] || echo "    Kept $kept file(s) of yours in $(esde_tilde "$dst") (changed since, or not Curator's)." >&2
+    return 0
+}
+
+# install_how - from R_INSTALL: I_KIND (file, pick or unpack), I_DEST (the
+# program, relative to the app folder; "dir/" keeps the picked file's name),
+# I_RE (pick: the file in the archive), I_DIR and I_FROM (unpack)
+install_how() {
+    local _
+    I_KIND=file; I_DEST="$L_NAME"; I_RE=""; I_DIR=""; I_FROM=""
+    case "$R_INSTALL" in
+        -|"") ;;
+        name:*) I_DEST="${R_INSTALL#name:}" ;;
+        pick:*) I_KIND=pick; IFS=: read -r _ I_DEST I_RE <<< "$R_INSTALL" ;;
+        unpack:*) I_KIND=unpack; IFS=: read -r _ I_DIR I_DEST I_FROM <<< "$R_INSTALL"; I_DEST="$I_DIR/$I_DEST" ;;
+        */) I_DEST="$R_INSTALL$L_NAME" ;;
+        *) echo "    Unexpected install type in emulators.tsv: $R_INSTALL" >&2; return 1 ;;
+    esac
+    case "/$I_DEST/$I_DIR/" in */../*) echo "    Unexpected destination in emulators.tsv: $R_INSTALL" >&2; return 1 ;; esac
+    [[ "$I_DEST" != /* && "$I_DIR" != /* ]] || { echo "    Unexpected destination in emulators.tsv: $R_INSTALL" >&2; return 1; }
+}
+
+# fetch <NAME> <Curator's copy or ""> - downloads the latest release,
+# checks it and puts the emulator where ES-DE finds it (emulators.tsv's
+# INSTALL); prints its path on the last line.
 fetch() {
-    local target tmp have checks=""
-    target="$APP_DIR/$L_NAME"
+    local name="$1" mine="$2" dl have checks="" target top f
+    local -a hits
+    install_how || return 1
+    target="$APP_DIR/$I_DEST"
+    # refuse up front what isn't Curator's (a picked file's name is known later)
+    if [ "$I_KIND" = unpack ]; then
+        if [ -d "$APP_DIR/$I_DIR" ] && [ -n "$(ls -A "$APP_DIR/$I_DIR" 2>/dev/null)" ] && ! recorded emudir "$APP_DIR/$I_DIR" > /dev/null; then
+            echo "    $(esde_tilde "$APP_DIR/$I_DIR") already exists and isn't Curator's: not replaced." >&2; return 1
+        fi
+    elif [[ "$target" != */ ]] && taken "$target" "$mine"; then
+        echo "    $(esde_tilde "$target") already exists and isn't Curator's: not replaced." >&2; return 1
+    fi
     if [ "$DRY" -eq 1 ]; then
         say "download $L_URL" >&2
-        say "check it and save it as $(esde_tilde "$target")" >&2
+        case "$I_KIND" in
+            file)   say "check it and save it as $(esde_tilde "$target")" >&2 ;;
+            pick)   say "check it and save the program in it as $(esde_tilde "$target")" >&2 ;;
+            unpack) say "check it and unpack it into $(esde_tilde "$APP_DIR/$I_DIR")" >&2 ;;
+        esac
         printf '%s\n' "$target"; return 0
     fi
-    mkdir -p "$APP_DIR"
-    tmp="$target.part"
+    rm -rf "$TMPD/dl" "$TMPD/u"; mkdir -p "$TMPD/dl" "$TMPD/u"
+    dl="$TMPD/dl/$L_NAME"
     echo "==> Downloading $L_URL" >&2
-    curl -fL --progress-bar -o "$tmp" "$L_URL" >&2 || { rm -f "$tmp"; echo "    Download failed." >&2; return 1; }
+    curl -fL --progress-bar -o "$dl" "$L_URL" >&2 || { echo "    Download failed." >&2; return 1; }
     if [ -n "$L_SHA256" ]; then
-        have="$(sha256sum "$tmp" | cut -d' ' -f1)"
-        [ "$have" = "$L_SHA256" ] || { rm -f "$tmp"; echo "    SHA-256 mismatch (got $have, expected $L_SHA256): download discarded." >&2; return 1; }
+        have="$(sha256sum "$dl" | cut -d' ' -f1)"
+        [ "$have" = "$L_SHA256" ] || { echo "    SHA-256 mismatch (got $have, expected $L_SHA256): download discarded." >&2; return 1; }
         checks+=" SHA-256"
     fi
     if [ -n "$L_SHA1" ]; then
-        have="$(sha1sum "$tmp" | cut -d' ' -f1)"
-        [ "$have" = "$L_SHA1" ] || { rm -f "$tmp"; echo "    SHA-1 mismatch (got $have, expected $L_SHA1): download discarded." >&2; return 1; }
+        have="$(sha1sum "$dl" | cut -d' ' -f1)"
+        [ "$have" = "$L_SHA1" ] || { echo "    SHA-1 mismatch (got $have, expected $L_SHA1): download discarded." >&2; return 1; }
         checks+=" SHA-1"
     fi
     if [ "${L_SIZE:-0}" -gt 0 ]; then
-        have="$(stat -c %s "$tmp")"
-        [ "$have" -eq "$L_SIZE" ] || { rm -f "$tmp"; echo "    Size mismatch (got $have, expected $L_SIZE bytes): download discarded." >&2; return 1; }
+        have="$(stat -c %s "$dl")"
+        [ "$have" -eq "$L_SIZE" ] || { echo "    Size mismatch (got $have, expected $L_SIZE bytes): download discarded." >&2; return 1; }
         checks+=" size"
     fi
     [ -n "$checks" ] || echo "    (the release publishes no checksum or size to check against)" >&2
-    chmod +x "$tmp" && mv -f "$tmp" "$target" || { rm -f "$tmp"; return 1; }
+    mkdir -p "$APP_DIR" || return 1
+    case "$I_KIND" in
+        file)
+            place_file "$dl" "$target" "$name" || return 1 ;;
+        pick)
+            unpack "$dl" "$TMPD/u" || { echo "    Couldn't unpack the download." >&2; return 1; }
+            mapfile -t hits < <(cd "$TMPD/u" && find . -type f | sed 's|^\./||' | grep -E -- "$I_RE")
+            [ "${#hits[@]}" -eq 1 ] || { echo "    Expected one file matching $I_RE in the download, found ${#hits[@]}." >&2; return 1; }
+            [[ "$target" == */ ]] && target="$target$(basename "${hits[0]}")"
+            taken "$target" "$mine" && { echo "    $(esde_tilde "$target") already exists and isn't Curator's: not replaced." >&2; return 1; }
+            place_file "$TMPD/u/${hits[0]}" "$target" "$name" || return 1 ;;
+        unpack)
+            unpack "$dl" "$TMPD/u" || { echo "    Couldn't unpack the download." >&2; return 1; }
+            top="$TMPD/u"
+            # one folder holding everything: its contents are what's wanted
+            shopt -s nullglob dotglob; hits=("$TMPD/u"/*); shopt -u nullglob dotglob
+            [ "${#hits[@]}" -eq 1 ] && [ -d "${hits[0]}" ] && [ ! -L "${hits[0]}" ] && top="${hits[0]}"
+            f="${I_DEST#"$I_DIR"/}"
+            if [ -n "$I_FROM" ]; then
+                [ -f "$top/$I_FROM" ] || { echo "    No $I_FROM in the download." >&2; return 1; }
+                mv -f "$top/$I_FROM" "$top/$f"
+            fi
+            [ -f "$top/$f" ] || { echo "    No $f in the download." >&2; return 1; }
+            chmod +x "$top/$f"
+            make_dir "$APP_DIR/$I_DIR" "$name" && place_tree "$top" "$APP_DIR/$I_DIR" || return 1 ;;
+    esac
+    rm -rf "$TMPD/dl" "$TMPD/u"
     echo "    Saved: $(esde_tilde "$target")${checks:+ (checked:$checks)}" >&2
     printf '%s\n' "$target"
 }
 
 # install_latest <NAME> - downloads it, or updates Curator's copy.
 install_latest() {
-    local mine new
+    local mine new myid
     mine="$(ours "$1")"
     latest "$1" || return 1
-    if [ -n "$mine" ] && [ "$(basename "$mine")" = "$L_NAME" ]; then
-        echo "    Up to date: $(esde_tilde "$mine") ($L_TAG)"; return 0
+    if [ -n "$mine" ]; then
+        myid="$(recorded emulator "$mine" 5)"
+        if [ "$myid" = "$L_ID" ] || { [ -z "$myid" ] && [ "$(basename "$mine")" = "$L_NAME" ]; }; then
+            echo "    Up to date: $(esde_tilde "$mine") ($L_TAG)"; return 0
+        fi
+        echo "    $1 $L_TAG is out: replacing $(esde_tilde "$mine")"
+    else
+        echo "    Latest release: $1 $L_TAG ($L_NAME)"
     fi
-    if [ -n "$mine" ]; then echo "    $1 $L_TAG is out: replacing $(esde_tilde "$mine")"
-    else echo "    Latest release: $1 $L_TAG ($L_NAME)"; fi
-    if [ -e "$APP_DIR/$L_NAME" ] && [ "$(readlink -f "$APP_DIR/$L_NAME")" != "$(readlink -f "$mine" 2>/dev/null)" ]; then
-        echo "    $(esde_tilde "$APP_DIR/$L_NAME") already exists and isn't Curator's: not replaced." >&2; return 1
-    fi
-    new="$(fetch "$1" | tail -n1)"
+    new="$(fetch "$1" "$mine" | tail -n1)"
     [ -n "$new" ] && { [ "$DRY" -eq 1 ] || [ -f "$new" ]; } || return 1
     if [ -n "$mine" ] && [ "$mine" != "$new" ]; then
         say "delete the older $(esde_tilde "$mine")"
-        [ "$DRY" -eq 1 ] || { rm -f "$mine"; manifest_remove emulator "$mine"; }
+        [ "$DRY" -eq 1 ] || { rm -f "$mine"; manifest_remove emulator "$mine"; manifest_remove emufile "$mine"; }
     fi
-    [ "$DRY" -eq 1 ] || manifest_add emulator "$new" "$1" "$L_TAG"
+    [ "$DRY" -eq 1 ] || manifest_add emulator "$new" "$1" "$L_TAG" "$L_ID"
     if [ "$DRY" -eq 0 ] && [ "$(find_emulator "$1")" != "$new" ]; then
         echo "    Note: ES-DE looks for $1 in $(static_dirs "$1" | head -n 5 | tr '\n' ' ')- not in $(esde_tilde "$APP_DIR"), or finds another copy first." >&2
     fi
+}
+
+# ---------------------------------------------------------------- Flatpak
+#
+# Many of ES-DE's find rules name an emulator's Flatpak (its exports/bin
+# entry): with flatpak installed and no download or package for it, Curator
+# installs that app from Flathub for your user (no password; Flathub signs
+# its apps).
+
+FLATPAK="${ESDE_FLATPAK:-flatpak}"
+FLATHUB_REPO="${ESDE_FLATHUB_REPO:-https://dl.flathub.org/repo/flathub.flatpakrepo}"
+
+# flatpak_id <NAME> - the Flatpak app ES-DE's find rules look for
+flatpak_id() { static_dirs "$1" | sed -n 's|.*/flatpak/exports/bin/\([A-Za-z0-9._-]*\).*|\1|p' | awk 'NR == 1'; }
+has_flatpak() { command -v "$FLATPAK" > /dev/null; }
+
+# flatpak_install <app id>
+flatpak_install() {
+    local id="$1"
+    if [ "$DRY" -eq 1 ]; then say "run: flatpak install --user flathub $id (from Flathub, for your user)"; return 0; fi
+    # (grep reads it all: with pipefail, an early exit would fail the pipe)
+    if ! "$FLATPAK" remotes --user --columns=name 2>/dev/null | grep -x flathub > /dev/null; then
+        echo "==> Adding Flathub for your user: flatpak remote-add --user flathub"
+        "$FLATPAK" remote-add --user --if-not-exists flathub "$FLATHUB_REPO" || { echo "    Couldn't add Flathub." >&2; return 1; }
+        manifest_add flatpakremote flathub
+    fi
+    echo "==> Installing from Flathub: flatpak install --user flathub $id"
+    "$FLATPAK" install --user -y --noninteractive flathub "$id" || { echo "    flatpak failed." >&2; return 1; }
+    manifest_add flatpak "$id"
 }
 
 # ---------------------------------------------------------------- RetroArch and its cores
@@ -268,7 +442,7 @@ RA_LIST="${ESDE_RETROARCH_LIST:-$RA_STABLE/}"
 RA_NAME="RetroArch-Linux-$ARCH.AppImage"
 
 ra_unpacker() { command -v bsdtar || command -v 7z || command -v 7zz || command -v 7za; }
-ra_unpack() {   # ra_unpack <archive> <dir>
+ra_unpack() {   # ra_unpack <archive> <dir> - a .7z
     local u; u="$(ra_unpacker)" || return 1
     case "$(basename "$u")" in
         bsdtar) bsdtar -xf "$1" -C "$2" ;;
@@ -526,19 +700,45 @@ configure() {
     done
 }
 
-# setup_emulator <NAME> <system> [<RetroArch core file>]
+# how_to_get <NAME> - sets HOW: how Curator would install a missing
+# emulator (download, package, flatpak, or "" when it can't); HOW_WHAT
+# names the package or Flatpak app. Not for RetroArch.
+how_to_get() {
+    local p id
+    HOW=""; HOW_WHAT=""
+    reg "$1"
+    if [ -n "$R_API" ]; then HOW=download; return 0; fi
+    pkg_detect || true
+    if [ -n "$PKG" ] && p="$(reg_package)" && pkg_available "$p"; then HOW=package; HOW_WHAT="$p"; return 0; fi
+    id="$(flatpak_id "$1")"
+    if [ -n "$id" ] && has_flatpak; then HOW=flatpak; HOW_WHAT="$id"; return 0; fi
+    return 1
+}
+
+# setup_emulator <NAME> <system> [<RetroArch core file>] - an emulator
+# you have is used as it is; else Curator gets it: the download in
+# emulators.tsv, else the distribution's package it names, else the
+# Flatpak ES-DE's find rules name.
 setup_emulator() {
-    local found mine
+    local found mine id
     if [ "$1" = RETROARCH ]; then setup_retroarch "${3:--}"; return; fi
     found="$(find_emulator "$1")"; mine="$(ours "$1")"
     if [ -n "$found" ] && [ "$found" != "$mine" ]; then
         echo "    Found $1: $(esde_tilde "$found") (yours: used as it is)"
-    elif ! reg "$1"; then
-        echo "    $1 isn't installed, and Curator doesn't know where to download it yet: install it yourself. ES-DE looks for it in: $(static_dirs "$1" | head -n 5 | tr '\n' ' ')" >&2
-        rc=1; return 1
-    else
+    elif [ -n "$mine" ] || { how_to_get "$1" && [ "$HOW" = download ]; }; then
         install_latest "$1" || { rc=1; return 1; }
+    elif [ "$HOW" = package ]; then
+        echo "    $1 isn't installed: using the system's package ($HOW_WHAT)."
+        pkg_install "$HOW_WHAT" || { rc=1; return 1; }
+    elif [ "$HOW" = flatpak ]; then
+        echo "    $1 isn't installed: using its Flatpak ($HOW_WHAT)."
+        flatpak_install "$HOW_WHAT" || { rc=1; return 1; }
+    else
+        reg "$1"; id="$(flatpak_id "$1")"
+        echo "    $1 isn't installed, and Curator has no download or package for it: install it yourself$([ -n "$R_HOME" ] && echo " ($R_HOME)")$([ -n "$id" ] && echo ", or install flatpak so Curator can get $id from Flathub"). ES-DE looks for it in: $(static_dirs "$1" | grep -v flatpak | head -n 3 | tr '\n' ' ')" >&2
+        rc=1; return 1
     fi
+    if [ "$DRY" -eq 0 ] && [ -z "$(find_emulator "$1")" ]; then echo "    ES-DE still wouldn't find $1." >&2; rc=1; fi
     [ -z "$2" ] || configure "$1" "$2"
 }
 
@@ -575,23 +775,35 @@ status_one() {
     while IFS=$'\t' read -r name label; do
         [ -n "$name" ] || continue
         label="$(xml_unescape "$label")"
-        path="$(find_emulator "$name")"; known=no; reg "$name" && known=yes
-        if [ "$name" = RETROARCH ]; then
-            { [ "$ARCH" = x86_64 ] && ra_unpacker > /dev/null; } && known=yes
-            pkg_detect && pkg_available retroarch && known=yes
-        fi
+        path="$(find_emulator "$name")"
         if [ -n "$path" ] && [ "$path" = "$(ours "$name")" ]; then state=curator
         elif [ -n "$path" ]; then state=found
         else state=missing; fi
+        # how Curator would get it (asked only when it's missing)
+        HOW=""; HOW_WHAT=""
+        if [ "$state" != missing ]; then
+            reg "$name" && [ -n "$R_API" ] && HOW=download
+        elif [ "$name" = RETROARCH ]; then
+            if [ "$ARCH" = x86_64 ] && ra_unpacker > /dev/null; then HOW=appimage
+            elif pkg_detect && pkg_available retroarch; then HOW=package; HOW_WHAT=retroarch; fi
+        else
+            how_to_get "$name"
+        fi
+        known=no; [ -n "$HOW" ] && known=yes
+        reg "$name" || true
         if [ "$TSV" -eq 1 ]; then
-            printf 'EMU\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$sys" "$name" "$label" "$state" "${path:--}" "$known" "$([ "$name" = "$def" ] && echo yes || echo no)"
+            printf 'EMU\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$sys" "$name" "$label" "$state" "${path:--}" "$known" "$([ "$name" = "$def" ] && echo yes || echo no)" "${HOW:--}${HOW_WHAT:+:$HOW_WHAT}"
         else
             printf '  %s %-9s %s\n' "$([ "$name" = "$def" ] && echo '*' || echo ' ')" "$name" "$(case "$state" in
                 curator) echo "installed by Curator: $(esde_tilde "$path")" ;;
                 found)   echo "installed: $(esde_tilde "$path")" ;;
-                missing) if [ "$known" = no ]; then echo "not installed (install it yourself)"
-                         elif [ "$name" = RETROARCH ]; then echo "not installed (Curator can install it: AppImage$([ -n "${PKG:-}" ] && echo ", or $PKG"))"
-                         else echo "not installed (Curator can download it)"; fi ;;
+                missing) case "$HOW" in
+                             download) echo "not installed (Curator can download it)" ;;
+                             appimage) echo "not installed (Curator can install it: AppImage, or the system's package)" ;;
+                             package)  echo "not installed (Curator can install the $PKG package $HOW_WHAT)" ;;
+                             flatpak)  echo "not installed (Curator can install its Flatpak, $HOW_WHAT)" ;;
+                             *)        echo "not installed (install it yourself${R_HOME:+: $R_HOME})" ;;
+                         esac ;;
             esac)"
         fi
     done < <(emus_of "$info")

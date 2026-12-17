@@ -430,19 +430,23 @@ emu_args() {   # EMU_ARGS: every system, with its games folder if it has one
     done
 }
 
-emulator_menu() {   # emulator_menu <system> <NAME> <label> <state> <path> <known> <default>
-    local sys="$1" name="$2" label="$3" state="$4" path="$5" known="$6" def="$7" choice
+emulator_menu() {   # emulator_menu <system> <NAME> <label> <state> <path> <known> <default> <how>
+    local sys="$1" name="$2" label="$3" state="$4" path="$5" known="$6" def="$7" how="${8:--}" choice
     local arg="$sys"   # no folder: set it up whether or not it has games yet
     local what
     case "$state" in
         curator) what="Downloaded by Curator: $(tui_tilde "$path")" ;;
         found)   what="Installed (yours): $(tui_tilde "$path")" ;;
-        *)       what="Not installed.$([ "$known" = yes ] || echo " Curator doesn't know where to download it yet: install it yourself, or add its AppImage from the Install screen.")" ;;
+        *)       what="Not installed.$([ "$known" = yes ] || echo " Curator has no download, package or Flatpak for it: install it yourself, or add its AppImage from the Install screen.")" ;;
     esac
     local -a items=()
     case "$state:$known" in
-        missing:yes) if [ "$name" = RETROARCH ]; then items+=("setup" ">> Install it with the system's package manager, with the core ES-DE uses (asks for your password)")
-                     else items+=("setup" ">> Download the latest release and set it up"); fi ;;
+        missing:yes) case "$how" in
+                         appimage)  items+=("setup" ">> Download its AppImage, with the core ES-DE uses") ;;
+                         package*)  items+=("setup" ">> Install the system's package ${how#package:} (asks for your password)") ;;
+                         flatpak*)  items+=("setup" ">> Install its Flatpak (${how#flatpak:}) from Flathub, for your user") ;;
+                         *)         items+=("setup" ">> Download the latest release and set it up") ;;
+                     esac ;;
         curator:*)   items+=("setup" ">> Update to the latest release; set up its files again") ;;
         found:*)     items+=("setup" ">> Set up its files (e.g. keys) where it reads them") ;;
     esac
@@ -477,7 +481,12 @@ Reading ES-DE's system list..."
                     case "${f[4]}" in
                         curator) state="downloaded by Curator" ;;
                         found)   state="installed: $(tui_tilde "${f[5]}")" ;;
-                        *)       [ "${f[6]}" = yes ] && state="not installed (can be downloaded)" || state="not installed" ;;
+                        *)       case "${f[8]:--}" in
+                                     download|appimage) state="not installed (can be downloaded)" ;;
+                                     package*) state="not installed (system package: ${f[8]#package:})" ;;
+                                     flatpak*) state="not installed (Flatpak: ${f[8]#flatpak:})" ;;
+                                     *) state="not installed" ;;
+                                 esac ;;
                     esac
                     items+=("${f[1]}:${f[2]}" "  $([ "${f[7]}" = yes ] && echo "*" || echo " ") ${f[3]}: $state") ;;
             esac
@@ -488,7 +497,7 @@ Reading ES-DE's system list..."
                 "update"  ">> Update the emulators Curator downloaded"
                 "own"     "   Add your own emulator AppImage (link it where ES-DE finds it)"
                 "logs"    "   Logs of past runs")
-        choice="$(tui_menu "Emulators" "ES-DE starts each system's games in its default emulator (*), e.g. Eden for the Switch; the others are alternatives. Curator downloads the default for each system you have games for, from the emulator's own site, and sets it up (e.g. copies the Switch keys). Emulators you have already are used as they are." "${items[@]}")" || return
+        choice="$(tui_menu "Emulators" "ES-DE starts each system's games in its default emulator (*), e.g. Eden for the Switch; the others are alternatives. Curator gets the default for each system you have games for: the AppImage from the emulator's own release page when there is one, else the system's package or its Flatpak; and sets it up (e.g. copies the Switch keys). Emulators you have already are used as they are." "${items[@]}")" || return
         case "$choice" in
             preview) show_preview "Emulators: preview" "$EMU_SH" -n -d "$APP_DIR" -H "$(data_dir)" setup "${ROMS_ARGS[@]}" ;;
             setup)
@@ -499,7 +508,7 @@ Reading ES-DE's system list..."
             logs)    logs_menu "Emulator logs" emulators install ;;
             *:*)
                 IFS=$'\t' read -r -a f <<< "${row[$choice]}"
-                emulator_menu "${f[1]}" "${f[2]}" "${f[3]}" "${f[4]}" "${f[5]}" "${f[6]}" "${f[7]}" ;;
+                emulator_menu "${f[1]}" "${f[2]}" "${f[3]}" "${f[4]}" "${f[5]}" "${f[6]}" "${f[7]}" "${f[8]:--}" ;;
         esac
     done
 }

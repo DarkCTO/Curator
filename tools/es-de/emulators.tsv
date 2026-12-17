@@ -5,7 +5,7 @@
 #   ARCH      uname -m
 #   RELEASES  a "latest release" API URL answering GitHub/Gitea/Forgejo
 #             style JSON (tag_name, assets[].name/browser_download_url/size)
-#   APPIMAGE  regular expression picking the AppImage among the assets
+#   ASSET     regular expression picking the download among the assets
 #   CHECK     how the download is checked, besides any sha256 digest or
 #             size the API gives: "-" or zsync:<regex> (the asset's .zsync
 #             file, whose SHA-1 line must match the download)
@@ -14,10 +14,81 @@
 #             spaces; @DATA@ = ${XDG_DATA_HOME:-~/.local/share},
 #             @CONFIG@ = ${XDG_CONFIG_HOME:-~/.config}; "-" for none
 #   HOME      the emulator's home page
+#   INSTALL   where the download goes, in the app folder (~/Applications),
+#             where ES-DE's find rules look:
+#               -                         the download is the program: saved as is
+#               <dir>/                    the same, in that subfolder
+#               name:<dest>               the same, saved as <dest> (a name ES-DE's
+#                                         find rules match)
+#               pick:<dest>:<regex>       an archive: the one file in it matching
+#                                         <regex> is saved as <dest> (ending in /
+#                                         or empty: a folder, keeping its name)
+#               unpack:<dir>:<prog>[:<from>]  an archive unpacked whole into <dir>
+#                                         (a single top folder dropped); <prog>
+#                                         is the program in it, renamed from
+#                                         <from> if given
+#   PACKAGES  the distribution package to install when there's no download
+#             (RELEASES "-", or no line for this machine): <manager>=<name>
+#             for pacman, apt-get, dnf, zypper, or *=<name> for any; "-"
 #
-# The AppImage is saved in the app folder (~/Applications), where ES-DE's
-# find rules for these emulators look.
+# ARCH "*" is a line for any machine without a line of its own. Missing
+# trailing columns mean "-". With neither download nor package, the Flatpak
+# that ES-DE's find rules name is installed from Flathub (when flatpak is).
 EDEN	x86_64	https://git.eden-emu.dev/api/v1/repos/eden-emu/eden/releases/latest	^Eden-Linux-v[0-9][^-]*(-rc[0-9]+)?-amd64-clang-pgo\.AppImage$	zsync:^Eden-Linux-amd64-clang-pgo\.AppImage\.zsync$	prod.keys=@DATA@/eden/keys/prod.keys title.keys=@DATA@/eden/keys/title.keys	https://eden-emu.dev
 EDEN	aarch64	https://git.eden-emu.dev/api/v1/repos/eden-emu/eden/releases/latest	^Eden-Linux-v[0-9][^-]*(-rc[0-9]+)?-aarch64-clang-pgo\.AppImage$	zsync:^Eden-Linux-aarch64-clang-pgo\.AppImage\.zsync$	prod.keys=@DATA@/eden/keys/prod.keys title.keys=@DATA@/eden/keys/title.keys	https://eden-emu.dev
 RYUJINX	x86_64	https://git.ryujinx.app/api/v1/repos/ryubing/ryujinx/releases/latest	^ryujinx-[0-9][0-9.]*-x64\.AppImage$	-	prod.keys=@CONFIG@/Ryujinx/system/prod.keys title.keys=@CONFIG@/Ryujinx/system/title.keys	https://ryujinx.app
 RYUJINX	aarch64	https://git.ryujinx.app/api/v1/repos/ryubing/ryujinx/releases/latest	^ryujinx-[0-9][0-9.]*-arm64\.AppImage$	-	prod.keys=@CONFIG@/Ryujinx/system/prod.keys title.keys=@CONFIG@/Ryujinx/system/title.keys	https://ryujinx.app
+# Standalone emulators, from their projects' own release pages (GitHub publishes each file's SHA-256).
+# AppImages are preferred; a program in an archive only when there's no AppImage.
+XEMU	x86_64	https://api.github.com/repos/xemu-project/xemu/releases/latest	^xemu-[0-9.]+-x86_64\.AppImage$	-	-	https://xemu.app	-	-
+XEMU	aarch64	https://api.github.com/repos/xemu-project/xemu/releases/latest	^xemu-[0-9.]+-aarch64\.AppImage$	-	-	https://xemu.app	-	-
+VITA3K	x86_64	https://api.github.com/repos/Vita3K/Vita3K/releases/latest	^Vita3K-x86_64\.AppImage$	-	-	https://vita3k.org	-	-
+VITA3K	aarch64	https://api.github.com/repos/Vita3K/Vita3K/releases/latest	^Vita3K-aarch64\.AppImage$	-	-	https://vita3k.org	-	-
+CEMU	x86_64	https://api.github.com/repos/cemu-project/Cemu/releases/latest	^Cemu-[0-9.]+-x86_64\.AppImage$	-	-	https://cemu.info	-	-
+EKA2L1	x86_64	https://api.github.com/repos/EKA2L1/EKA2L1/releases/latest	^EKA2L1-Linux-x86_64\.AppImage$	-	-	https://eka2l1.com	-	-
+WINE	x86_64	https://api.github.com/repos/mmtrt/WINE_AppImage/releases/latest	^wine-staging_[0-9.]+-x86_64\.AppImage$	-	-	https://github.com/mmtrt/WINE_AppImage	Wine/	-
+HYPSEUS-SINGE	x86_64	https://api.github.com/repos/DirtBagXon/hypseus-singe/releases/latest	^hypseus-singe_v[0-9.]+_AppImage\.tar\.gz$	-	-	https://github.com/DirtBagXon/hypseus-singe	unpack:hypseus-singe:hypseus.bin:Hypseus_Singe-x86_64.AppImage	-
+XENIA	x86_64	https://api.github.com/repos/xenia-canary/xenia-canary-releases/releases/latest	^xenia_canary_linux\.tar_?\.xz$	-	-	https://xenia.jp	pick:xenia/xenia_canary:(^|/)xenia_canary$	-
+RUFFLE	x86_64	https://api.github.com/repos/ruffle-rs/ruffle/releases/latest	^ruffle-.*-linux-x86_64\.tar\.gz$	-	-	https://ruffle.rs	pick:ruffle/ruffle:^ruffle$	-
+RUFFLE	aarch64	https://api.github.com/repos/ruffle-rs/ruffle/releases/latest	^ruffle-.*-linux-aarch64\.tar\.gz$	-	-	https://ruffle.rs	pick:ruffle/ruffle:^ruffle$	-
+SIMCOUPE	x86_64	https://api.github.com/repos/simonowen/simcoupe/releases/latest	^simcoupe_[0-9.]+_linux_amd64\.tar\.gz$	-	-	https://simonowen.com/simcoupe/	unpack:simcoupe:simcoupe	-
+PCSX2	x86_64	https://api.github.com/repos/PCSX2/pcsx2/releases/latest	^pcsx2-v[0-9.]+-linux-appimage-x64-Qt\.AppImage$	-	-	https://pcsx2.net	-	-
+DUCKSTATION	x86_64	https://api.github.com/repos/stenzek/duckstation/releases/latest	^DuckStation-x64\.AppImage$	-	-	https://www.duckstation.org	-	-
+DUCKSTATION	aarch64	https://api.github.com/repos/stenzek/duckstation/releases/latest	^DuckStation-arm64\.AppImage$	-	-	https://www.duckstation.org	-	-
+PPSSPP	x86_64	https://api.github.com/repos/hrydgard/ppsspp/releases/latest	^PPSSPP-v[0-9.]+-anylinux-x86_64\.AppImage$	-	-	https://www.ppsspp.org	-	-
+PPSSPP	aarch64	https://api.github.com/repos/hrydgard/ppsspp/releases/latest	^PPSSPP-v[0-9.]+-anylinux-aarch64\.AppImage$	-	-	https://www.ppsspp.org	-	-
+RPCS3	x86_64	https://api.github.com/repos/RPCS3/rpcs3-binaries-linux/releases/latest	^rpcs3-v[0-9.]+-[0-9]+-[0-9a-f]+_linux64\.AppImage$	-	-	https://rpcs3.net	-	-
+MELONDS	x86_64	https://api.github.com/repos/melonDS-emu/melonDS/releases/latest	^melonDS-[0-9.]+-appimage-x86_64\.zip$	-	-	https://melonds.kuribo64.net	pick::^melonDS-x86_64\.AppImage$	-
+MELONDS	aarch64	https://api.github.com/repos/melonDS-emu/melonDS/releases/latest	^melonDS-[0-9.]+-appimage-aarch64\.zip$	-	-	https://melonds.kuribo64.net	pick::^melonDS-aarch64\.AppImage$	-
+AZAHAR	x86_64	https://api.github.com/repos/azahar-emu/azahar/releases/latest	^azahar\.AppImage$	-	-	https://azahar-emu.org	-	-
+FLYCAST	x86_64	https://api.github.com/repos/flyinghead/flycast/releases/latest	^flycast-x86_64-[0-9.]+\.AppImage$	-	-	https://github.com/flyinghead/flycast	-	-
+SHADPS4	x86_64	https://api.github.com/repos/shadps4-emu/shadPS4/releases/latest	^shadps4-linux-sdl-[0-9.]+\.zip$	-	-	https://shadps4.net	pick::^Shadps4-sdl\.AppImage$	-
+MESEN	x86_64	https://api.github.com/repos/SourMesen/Mesen2/releases/latest	^Mesen_[0-9.]+_Linux_x64\.zip$	-	-	https://www.mesen.ca	pick:Mesen/:^Mesen$	-
+MESEN	aarch64	https://api.github.com/repos/SourMesen/Mesen2/releases/latest	^Mesen_[0-9.]+_Linux_ARM64\.zip$	-	-	https://www.mesen.ca	pick:Mesen/:^Mesen$	-
+# No AppImage from the project: the distribution's package (signed; checked
+# to exist before use), else the Flatpak ES-DE's find rules name
+MAME	*	-	-	-	-	https://www.mamedev.org	-	*=mame
+DOSBOX-X	*	-	-	-	-	https://dosbox-x.com	-	*=dosbox-x
+SOLARUS	*	-	-	-	-	https://www.solarus-games.org	-	*=solarus
+XROAR	*	-	-	-	-	https://www.6809.org.uk/xroar/	-	*=xroar
+ADVANCEMAME	*	-	-	-	-	https://www.advancemame.it	-	*=advancemame
+SDL2TRS	*	-	-	-	-	https://gitlab.com/jengun/sdl2trs	-	*=sdl2trs
+DOLPHIN	*	-	-	-	-	https://dolphin-emu.org	-	*=dolphin-emu
+MEDNAFEN	*	-	-	-	-	https://mednafen.github.io	-	*=mednafen
+SNES9X	*	-	-	-	-	https://www.snes9x.com	-	*=snes9x-gtk
+DESMUME	*	-	-	-	-	https://desmume.org	-	*=desmume
+STELLA	*	-	-	-	-	https://stella-emu.github.io	-	*=stella
+SCUMMVM	*	-	-	-	-	https://www.scummvm.org	-	*=scummvm
+HATARI	*	-	-	-	-	https://www.hatari-emu.org	-	*=hatari
+VICE-X64SC	*	-	-	-	-	https://vice-emu.sourceforge.io	-	*=vice
+VICE-XVIC	*	-	-	-	-	https://vice-emu.sourceforge.io	-	*=vice
+VICE-XPLUS4	*	-	-	-	-	https://vice-emu.sourceforge.io	-	*=vice
+OPENMSX	*	-	-	-	-	https://openmsx.org	-	*=openmsx
+ATARI800	*	-	-	-	-	https://atari800.github.io	-	*=atari800
+FUSE	*	-	-	-	-	https://fuse-emulator.sourceforge.net	-	apt-get=fuse-emulator-gtk *=fuse-emulator
+MGBA	x86_64	https://api.github.com/repos/mgba-emu/mgba/releases/latest	^mGBA-[0-9.]+-appimage-x64\.appimage$	-	-	https://mgba.io	name:mGBA-x86_64.AppImage	*=mgba-qt
+MGBA	aarch64	https://api.github.com/repos/mgba-emu/mgba/releases/latest	^mGBA-[0-9.]+-appimage-arm64\.appimage$	-	-	https://mgba.io	name:mGBA-aarch64.AppImage	*=mgba-qt
+# Nothing to install automatically: no published checksum, or not free to download
+VISUAL-PINBALL	*	-	-	-	-	https://github.com/vpinball/vpinball/releases	-	-
+PICO-8	*	-	-	-	-	https://www.lexaloffle.com/pico-8.php	-	-
+CSPECT	*	-	-	-	-	https://mdf200.itch.io/cspect	-	-

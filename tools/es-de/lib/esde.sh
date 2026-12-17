@@ -101,6 +101,10 @@ esde_running() {
 #                                        checksum, as first fetched
 #   package  <name> <package manager>    system package we installed
 #                                        (uninstall says how to remove it)
+#   emudir   <dir> <NAME>                folder we made for an emulator
+#                                        (removed once empty)
+#   flatpak  <app id>                    Flatpak we installed (--user)
+#   flatpakremote <name>                 Flatpak remote we added (--user)
 #   setting  <file> <name> <old value>   setting we changed (old value "-"
 #                                        when it wasn't set); first change
 #                                        only, so uninstall restores it

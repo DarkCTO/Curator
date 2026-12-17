@@ -473,8 +473,8 @@ EOF
     em status --tsv fakesys="$W/fgames" > "$W/o"
     check "status: games counted by ES-DE's extensions" [ "$(grep ^SYSTEM "$W/o" | cut -f3)" = 2 ]
     check "status: ES-DE's first command is the default" [ "$(grep ^SYSTEM "$W/o" | cut -f4)" = ALPHA ]
-    check "status: missing, downloadable default" grep -q $'^EMU\tfakesys\tALPHA\tAlpha (Standalone)\tmissing\t-\tyes\tyes$' "$W/o"
-    check "status: alternative with an unknown source" grep -q $'^EMU\tfakesys\tGAMMA\tGamma\tmissing\t-\tno\tno$' "$W/o"
+    check "status: missing, downloadable default" grep -q $'^EMU\tfakesys\tALPHA\tAlpha (Standalone)\tmissing\t-\tyes\tyes\tdownload$' "$W/o"
+    check "status: alternative with an unknown source" grep -q $'^EMU\tfakesys\tGAMMA\tGamma\tmissing\t-\tno\tno\t-$' "$W/o"
     check "status: labels unescaped" grep -q $'\tBeta & Co\t' "$W/o"
     em setup fakesys="$W/nogames" > "$W/o" 2>&1
     check "setup: a system without games is skipped" has "$W/o" "no games in"
@@ -489,7 +489,7 @@ EOF
     check "setup: checked against the .zsync SHA-1 and length" has "$W/o" "checked: SHA-1 size"
     check "setup: the tool's files copied where it reads them" cmp -s "$XDG_DATA_HOME/alpha/keys/key.bin" "$W/keysrc/key.bin"
     check "setup: copied files are private" [ "$(stat -c %a "$XDG_DATA_HOME/alpha/keys/key.bin")" = 600 ]
-    check "setup: recorded" grep -q $'^emulator\t'"$AP/Alpha-v1.0-x.AppImage"$'\tALPHA\tv1.0$' "$(esde_manifest)"
+    check "setup: recorded" grep -q $'^emulator\t'"$AP/Alpha-v1.0-x.AppImage"$'\tALPHA\tv1.0\tv1.0/Alpha-v1.0-x.AppImage/-$' "$(esde_manifest)"
     em status --tsv fakesys > "$W/o"
     check "status: now installed by Curator" grep -q $'\tALPHA\tAlpha (Standalone)\tcurator\t' "$W/o"
     em setup fakesys > "$W/o" 2>&1
@@ -546,7 +546,7 @@ PYEOF
     mkdir -p "$W/ra"; : > "$W/ra/empty.html"
     rem() { PATH="$W/bin:$PATH" ESDE_PKG_TOOL="$W/pkgtool" ESDE_CORE_URL="file://$W/bb" ESDE_RETROARCH_URL="file://$W/ra" ESDE_RETROARCH_LIST="file://$W/ra/empty.html" em "$@"; }
     rem status --tsv retrosys > "$W/o"
-    check "RetroArch: installable when the package manager has it" grep -q $'^EMU\tretrosys\tRETROARCH\tFake Core\tmissing\t-\tyes\tyes$' "$W/o"
+    check "RetroArch: installable when the package manager has it" grep -Eq $'^EMU\tretrosys\tRETROARCH\tFake Core\tmissing\t-\tyes\tyes\t(appimage|package:retroarch)$' "$W/o"
     rem -n setup retrosys > "$W/o" 2>&1
     check "RetroArch dry run: one package install, with the core's package" has "$W/o" "would: run: $W/pkgtool install retroarch libretro-fake" && [ ! -e "$W/pkgstate" ]
     rem setup retrosys > "$W/o" 2>&1
@@ -617,6 +617,114 @@ PYEOF
     "$T/esde-uninstall.sh" -f > "$W/o" 2>&1
     check "uninstall: files Curator copied deleted" [ ! -e "$XDG_DATA_HOME/alpha/keys/key.bin" ]
     check "uninstall: the originals stay" [ -f "$W/keysrc/key.bin" ]
+    # downloads that are archives or go in a subfolder; packages; Flatpaks
+    sed -i 's|</systemList>|    <system>\n        <name>moresys</name>\n        <extension>.mo</extension>\n        <command label="Delta">%EMULATOR_DELTA% %ROM%</command>\n        <command label="Epsilon">%EMULATOR_EPSILON% %ROM%</command>\n        <command label="Zeta">%EMULATOR_ZETA% %ROM%</command>\n        <command label="Pkg">%EMULATOR_PKGEMU% %ROM%</command>\n        <command label="Flat">%EMULATOR_FLATEMU% %ROM%</command>\n        <command label="Eta">%EMULATOR_ETA% %ROM%</command>\n        <command label="Manual">%EMULATOR_MANUALEMU% %ROM%</command>\n    </system>\n</systemList>|' "$W/eres/es_systems.xml"
+    rule() { printf '    <emulator name="%s">\n        <rule type="%s">\n            <entry>%s</entry>\n        </rule>\n    </emulator>\n' "$@"; }
+    { sed '/<\/ruleList>/d' "$W/eres/es_find_rules.xml"
+      rule DELTA staticpath '~/Applications/Delta/delta'
+      rule EPSILON staticpath '~/Applications/eps/eps.bin'
+      rule ZETA staticpath '~/Applications/Zeta/zeta*.AppImage'
+      rule PKGEMU systempath curator-test-pkgemu
+      rule FLATEMU staticpath '~/.local/share/flatpak/exports/bin/org.example.Flat'
+      rule ETA staticpath '~/Applications/Eta*.AppImage'
+      rule MANUALEMU staticpath '~/Applications/manual/manual'
+      echo '</ruleList>'; } > "$W/fr.xml" && mv "$W/fr.xml" "$W/eres/es_find_rules.xml"
+    printf 'DELTA\t%s\tfile://%s/api/delta.json\t^Delta-[0-9]+\\.zip$\t-\t-\thttps://example.org\tpick:Delta/:^bin/delta$\t-\n' "$A" "$W" >> "$W/emus.tsv"
+    printf 'EPSILON\t%s\tfile://%s/api/eps.json\t^eps-[0-9]+\\.tar\\.gz$\t-\t-\t-\tunpack:eps:eps.bin:Eps-x.AppImage\n' "$A" "$W" >> "$W/emus.tsv"
+    printf 'ZETA\t%s\tfile://%s/api/zeta.json\t^zeta-[0-9]+\\.AppImage$\t-\t-\t-\tZeta/\t-\n' "$A" "$W" >> "$W/emus.tsv"
+    printf 'ETA\t%s\tfile://%s/api/eta.json\t^eta-[0-9]+\\.appimage$\t-\t-\t-\tname:Eta-x.AppImage\t-\n' "$A" "$W" >> "$W/emus.tsv"
+    printf 'PKGEMU\t*\t-\t-\t-\t-\thttps://example.org/pkg\t-\tcustom=pkgemu-pkg\n' >> "$W/emus.tsv"
+    printf 'MANUALEMU\t*\t-\t-\t-\t-\thttps://example.org/manual\t-\t-\n' >> "$W/emus.tsv"
+    asset() {   # asset <json file> <tag> <file>
+        printf '{"tag_name": "%s", "assets": [{"name": "%s", "browser_download_url": "file://%s", "size": %s, "digest": "sha256:%s"}]}\n' \
+            "$2" "$(basename "$3")" "$3" "$(stat -c %s "$3")" "$(sha256sum "$3" | cut -d' ' -f1)" > "$1"
+    }
+    mkdir -p "$W/arc/d/bin" "$W/arc/e/eps-1/data"
+    printf 'delta program' > "$W/arc/d/bin/delta"; printf 'readme' > "$W/arc/d/README"
+    python3 -I -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], "w"); z.write(sys.argv[2] + "/bin/delta", "bin/delta"); z.write(sys.argv[2] + "/README", "README"); z.close()' "$W/api/Delta-1.zip" "$W/arc/d"
+    asset "$W/api/delta.json" v1 "$W/api/Delta-1.zip"
+    mkeps() {   # mkeps <n>
+        rm -rf "$W/arc/e"; mkdir -p "$W/arc/e/eps-1/data"
+        printf 'eps program %s' "$1" > "$W/arc/e/eps-1/Eps-x.AppImage"; printf 'data %s' "$1" > "$W/arc/e/eps-1/data/a.txt"
+        tar -czf "$W/api/eps-$1.tar.gz" -C "$W/arc/e" eps-1
+        asset "$W/api/eps.json" "v$1" "$W/api/eps-$1.tar.gz"
+    }
+    mkeps 1
+    printf 'eta 1' > "$W/api/eta-1.appimage"; asset "$W/api/eta.json" v1 "$W/api/eta-1.appimage"
+    printf 'zeta 1' > "$W/api/zeta-1.AppImage"; asset "$W/api/zeta.json" continuous "$W/api/zeta-1.AppImage"
+    cat > "$W/pkgtool2" <<PKGEOF
+#!/usr/bin/env bash
+case "\$1" in
+    available) [ "\$2" = pkgemu-pkg ] ;;
+    installed) grep -qx "\$2" "$W/pkgstate2" 2>/dev/null ;;
+    install) shift; for p in "\$@"; do echo "\$p" >> "$W/pkgstate2"; done
+        mkdir -p "$W/bin2"; printf '#!/bin/sh\n' > "$W/bin2/curator-test-pkgemu"; chmod +x "$W/bin2/curator-test-pkgemu" ;;
+esac
+PKGEOF
+    cat > "$W/flatpak" <<FPEOF
+#!/usr/bin/env bash
+# a stand-in for flatpak: state in $W/fp
+mkdir -p "$W/fp/apps" "$W/fp/remotes"
+ex="\$HOME/.local/share/flatpak/exports/bin"
+case "\$1" in
+    remotes) ls "$W/fp/remotes" ;;
+    remote-add) touch "$W/fp/remotes/flathub" ;;
+    remote-delete) rm -f "$W/fp/remotes/\$3" ;;
+    install) id="\${@: -1}"; touch "$W/fp/apps/\$id"; mkdir -p "\$ex"; printf '#!/bin/sh\n' > "\$ex/\$id"; chmod +x "\$ex/\$id" ;;
+    info) [ -e "$W/fp/apps/\$3" ] ;;
+    uninstall) id="\${@: -1}"; rm -f "$W/fp/apps/\$id" "\$ex/\$id" ;;
+    list) for a in "$W/fp/apps"/*; do [ -e "\$a" ] && echo flathub; done; true ;;
+esac
+FPEOF
+    chmod +x "$W/pkgtool2" "$W/flatpak"
+    mem() { PATH="$W/bin2:$PATH" ESDE_PKG_TOOL="$W/pkgtool2" ESDE_FLATPAK="$W/flatpak" em "$@"; }
+    mem status --tsv moresys > "$W/o"
+    check "status: an archive download is downloadable" grep -q $'\tDELTA\tDelta\tmissing\t-\tyes\tyes\tdownload$' "$W/o"
+    check "status: a package-only emulator, with its package" grep -q $'\tPKGEMU\tPkg\tmissing\t-\tyes\tno\tpackage:pkgemu-pkg$' "$W/o"
+    check "status: the Flatpak ES-DE's find rules name" grep -q $'\tFLATEMU\tFlat\tmissing\t-\tyes\tno\tflatpak:org.example.Flat$' "$W/o"
+    check "status: nothing to install it with" grep -q $'\tMANUALEMU\tManual\tmissing\t-\tno\tno\t-$' "$W/o"
+    mem -n setup --emulator delta moresys > "$W/o" 2>&1
+    check "pick dry run: says where the program goes" has "$W/o" "save the program in it as" && [ ! -e "$AP/Delta" ]
+    mem setup --emulator delta moresys > "$W/o" 2>&1
+    check "pick: the one program taken out of the archive" [ $? -eq 0 ] && [ -x "$AP/Delta/delta" ] && [ ! -e "$AP/Delta/README" ] && has "$W/o" "checked: SHA-256 size"
+    check "pick: its folder recorded for uninstall" grep -q $'^emudir\t'"$AP/Delta"$'\tDELTA$' "$(esde_manifest)"
+    mkdir -p "$AP/eps"; printf 'mine' > "$AP/eps/mine.txt"
+    mem setup --emulator epsilon moresys > "$W/o" 2>&1
+    check "unpack: a folder that isn't Curator's is left alone" [ $? -ne 0 ] && has "$W/o" "isn't Curator's" && [ ! -e "$AP/eps/eps.bin" ]
+    rm -rf "$AP/eps"
+    mem setup --emulator epsilon moresys > "$W/o" 2>&1
+    check "unpack: unpacked whole, top folder dropped, program renamed" [ $? -eq 0 ] && [ -x "$AP/eps/eps.bin" ] && [ -f "$AP/eps/data/a.txt" ] && [ ! -e "$AP/eps/eps-1" ]
+    check "unpack: each file recorded" grep -q $'^emufile\t'"$AP/eps/data/a.txt"$'\t' "$(esde_manifest)"
+    printf 'my change' > "$AP/eps/data/a.txt"
+    mkeps 2
+    mem update > "$W/o" 2>&1
+    check "unpack update: the program replaced" [ "$(cat "$AP/eps/eps.bin")" = "eps program 2" ]
+    check "unpack update: a file you changed is kept" [ "$(cat "$AP/eps/data/a.txt")" = "my change" ] && has "$W/o" "Kept 1 file"
+    mem setup --emulator zeta moresys > "$W/o" 2>&1
+    check "subfolder: saved in it as is" [ -x "$AP/Zeta/zeta-1.AppImage" ]
+    mem setup --emulator zeta moresys > "$W/o" 2>&1
+    check "same tag, same file: up to date" has "$W/o" "Up to date"
+    printf 'zeta 1 rebuilt' > "$W/api/zeta-1.AppImage"; asset "$W/api/zeta.json" continuous "$W/api/zeta-1.AppImage"
+    mem update > "$W/o" 2>&1
+    check "same tag, new digest (continuous builds): updated" [ "$(cat "$AP/Zeta/zeta-1.AppImage")" = "zeta 1 rebuilt" ]
+    mem setup --emulator eta moresys > "$W/o" 2>&1
+    check "name: saved under the name ES-DE looks for" [ -x "$AP/Eta-x.AppImage" ] && [ ! -e "$AP/eta-1.appimage" ]
+    mem setup --emulator pkgemu moresys > "$W/o" 2>&1
+    check "package: installed with the package manager" [ $? -eq 0 ] && [ -x "$W/bin2/curator-test-pkgemu" ] && grep -q $'^package\tpkgemu-pkg\tcustom$' "$(esde_manifest)"
+    mem -n setup --emulator flatemu moresys > "$W/o" 2>&1
+    check "flatpak dry run" has "$W/o" "would: run: flatpak install --user flathub org.example.Flat" && [ ! -e "$W/fp/apps/org.example.Flat" ]
+    mem setup --emulator flatemu moresys > "$W/o" 2>&1
+    check "flatpak: installed for the user, where ES-DE finds it" [ $? -eq 0 ] && [ -x "$HOME/.local/share/flatpak/exports/bin/org.example.Flat" ]
+    check "flatpak: app and remote recorded" grep -q $'^flatpak\torg.example.Flat$' "$(esde_manifest)" && grep -q $'^flatpakremote\tflathub$' "$(esde_manifest)"
+    mem setup --emulator manualemu moresys > "$W/o" 2>&1
+    check "nothing to install it with: install it yourself, with its home page" [ $? -ne 0 ] && has "$W/o" "install it yourself (https://example.org/manual)"
+    PATH="$W/bin2:$PATH" ESDE_FLATPAK="$W/flatpak" "$T/esde-uninstall.sh" -f > "$W/o" 2>&1
+    check "uninstall: picked program and its folder gone" [ ! -e "$AP/Delta" ]
+    check "uninstall: unpacked files gone, your changed file and its folder kept" [ ! -e "$AP/eps/eps.bin" ] && [ -f "$AP/eps/data/a.txt" ] && has "$W/o" "files of yours"
+    check "uninstall: subfolder AppImage and its folder gone" [ ! -e "$AP/Zeta" ] && [ ! -e "$AP/Eta-x.AppImage" ]
+    check "uninstall: the Flatpak and the remote removed" [ ! -e "$W/fp/apps/org.example.Flat" ] && [ ! -e "$W/fp/remotes/flathub" ]
+    check "uninstall: nothing of these left recorded" not grep -qsE '^(emudir|flatpak|flatpakremote)'$'\t' "$(esde_manifest)"
+    rm -rf "$AP/eps"
     mkdir -p "$AP"; printf 'mine' > "$AP/Alpha-own.AppImage"; chmod +x "$AP/Alpha-own.AppImage"
     em setup fakesys > "$W/o" 2>&1
     check "your own emulator is used as it is" has "$W/o" "yours: used as it is" && [ "$(ls "$AP")" = Alpha-own.AppImage ]

@@ -16,7 +16,7 @@ systems from Curator's game tools (see "Systems" below).
 | `esde-install.sh` | Downloads the latest ES-DE AppImage (from ES-DE's own `latest_release.json`, MD5-checked) into `~/Applications`, leaving an up-to-date copy alone. `--emulator <AppImage>` links an emulator there (or `--move`s it) so ES-DE's emulator search finds it, e.g. `Eden*.AppImage` for the Switch. |
 | `esde-roms.sh` | Gives ES-DE one entry per game (the menu finds each system's folder in your main ROM folder by its ES-DE name, e.g. `ROMS/switch`, `ROMS/nes`, unless you pick one): `esde-roms.sh switch=~/Games/Switch` fills `~/ROMs/switch` with a launcher per game (merge mode) or a link to each base game (`-m base`), and saves the ROM folder as ES-DE's `ROMDirectory` setting. Your games folder isn't changed. See "One entry per game" below. A system no Curator tool handles yet (e.g. `nes=~/ROMS/nes`, found by the Other systems tool) gets its folder linked as it is instead (`~/ROMs/nes -> ~/ROMS/nes`). `-u <system>` removes the entries or the link. |
 | `esde-launch.sh` | What a launcher runs: gets the game's playable file from its Curator tool (merging it on first start) and starts the emulator. `--prepare` only makes the playable file. |
-| `esde-emulators.sh` | Sets up each system's default emulator, as ES-DE's own system list says (e.g. Eden for the Switch): `setup switch=~/Games/Switch` downloads the latest release from the emulator's site if you don't have it, checks it, and copies the files it needs (the Switch keys); RetroArch comes as its AppImage from libretro's buildbot (or the system's package manager), and its cores from the buildbot (CRC32-checked). `--emulator RYUJINX` sets up an alternative instead; `status` shows what's installed; `update` updates the emulators it downloaded. See "Emulators" below. |
+| `esde-emulators.sh` | Sets up each system's default emulator, as ES-DE's own system list says (e.g. Eden for the Switch): `setup switch=~/Games/Switch` downloads the latest release from the emulator's site if you don't have it, checks it, and copies the files it needs (the Switch keys); RetroArch comes as its AppImage from libretro's buildbot (or the system's package manager), and its cores from the buildbot (CRC32-checked); other emulators as their AppImage from the project's release page when there is one, else the distribution's package, else their Flatpak. `--emulator RYUJINX` sets up an alternative instead; `status` shows what's installed; `update` updates the emulators it downloaded. See "Emulators" below. |
 | `esde-scrape.sh` | Scrapes ScreenScraper for each game in a system's ES-DE folder: description, rating, date, developer, publisher, genre and players into the gamelist, box art, screenshots, logos and more into `downloaded_media`. Matches Curator entries by name and plain files by their hashes; keeps to your account's limits; caches what it found. `account` checks the login. See "Scraping" below. |
 | `esde-cache.sh` | Keeps the merged games cache in check: `status` lists each merged game with its size and when it was last played; `clear [<system>/<id>...]` removes some or all; `fit <bytes>` makes room before a merge (the launchers run it), following the size limit or space-saving mode. See "The cache" below. |
 | `esde-uninstall.sh` | Undoes what the two scripts above did, from their record of it: removes the ROM folder links, the ROM folder if Curator created it (once only ES-DE's own leftovers are in it), the ES-DE AppImage it downloaded and the emulator links it made, moves emulators it moved back, and puts ES-DE's `ROMDirectory` back. Keeps ES-DE's data folder unless `--purge` (with `--backup <file.tar.gz>` to archive it first). |
@@ -140,9 +140,38 @@ there is one. `update` updates Curator's AppImage, adding new assets to its
 and the downloaded cores but keeps the `.home` folder (your settings and
 saves), and prints how to remove any system packages it installed.
 
-Emulators that Curator doesn't know how to get yet are reported with the
-folders ES-DE looks in, so you can install them yourself. Firmware isn't
-installed: it isn't freely downloadable.
+**Other standalone emulators.** AppImages come first: `emulators.tsv` lists
+where each emulator's own release page is, and Curator downloads the
+AppImage when the project publishes one (xemu, Vita3K, Cemu, EKA2L1, PCSX2,
+DuckStation, PPSSPP, RPCS3, melonDS, Azahar, Flycast, shadPS4, mGBA, the
+Hypseus Singe AppImage, and Wine as the AppImage ES-DE expects in
+`~/Applications/Wine/`). GitHub publishes a SHA-256 for each file, checked
+before anything is installed (mGBA's release predates that: size only).
+Only when a project ships no AppImage is its program taken from its
+release archive, laid out where ES-DE's find rules look:
+`~/Applications/ruffle/ruffle`, `simcoupe/`, `xenia/xenia_canary`,
+`Mesen/Mesen`, `hypseus-singe/hypseus.bin` (with its data files). `update`
+replaces them when a newer release is out, including projects that reuse
+one tag for every build ("continuous"), which are told apart by digest.
+Files in an unpacked folder that you have changed are kept.
+
+Emulators with no download of their own come from the distribution's
+packages when `emulators.tsv` names one that exists (MAME, DOSBox-X,
+Dolphin, Mednafen, ScummVM, VICE, Stella, Hatari, ...; signed, `sudo` asks
+for your password). Failing that, Curator installs the Flatpak that ES-DE's
+own find rules name for that emulator, from Flathub, for your user (no
+password needed; around 60 emulators have one), if `flatpak` is installed.
+Uninstalling deletes downloads and unpacked folders (keeping any files you
+changed), uninstalls the Flatpaks (their settings in `~/.var/app` stay), and
+prints how to remove the system packages.
+
+Emulators that Curator can't get (no published checksum, e.g. Visual
+Pinball; not free, e.g. PICO-8; Windows-only) are reported with their home
+page and the folders ES-DE looks in, so you can install them yourself.
+`status` shows, for each missing emulator, how Curator would get it.
+Firmware isn't installed: it isn't freely downloadable. One RetroArch core
+ES-DE names, `mess2015_libretro.so`, is no longer on libretro's buildbot (the `mess` system):
+pick another emulator for that system in ES-DE.
 
 ### The cache
 

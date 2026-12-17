@@ -17,8 +17,10 @@
 #   - the ES-DE AppImage Curator downloaded is deleted;
 #   - emulator links Curator made are removed, and emulators it moved go
 #     back where they came from;
-#   - emulators Curator downloaded (esde-emulators.sh) are deleted, and the
-#     files it copied for them (e.g. Switch keys) too, unless changed since;
+#   - emulators Curator downloaded (esde-emulators.sh) are deleted, with the
+#     folders it made for them once empty, and the files it copied for them
+#     (e.g. Switch keys) too, unless changed since; Flatpaks it installed for
+#     your user are uninstalled (their settings in ~/.var/app stay);
 #   - media Curator scraped from ScreenScraper (esde-scrape.sh) are deleted,
 #     unless changed since, with its ScreenScraper cache. Scraped gamelist
 #     fields stay (gamelists are ES-DE's data), and so does your login
@@ -228,7 +230,7 @@ for d in "${XDG_CACHE_HOME:-$HOME/.cache}/curator/es-de-scrape"; do
 done
 
 echo "==> Emulators"
-while IFS=$'\t' read -r f name tag; do
+while IFS=$'\t' read -r f name tag _; do
     [ -n "$f" ] || continue
     if [ -f "$f" ] && [ ! -L "$f" ]; then
         say "delete $(esde_tilde "$f") ($name $tag, downloaded by Curator)"
@@ -237,16 +239,60 @@ while IFS=$'\t' read -r f name tag; do
     [ -d "$f.home" ] && keep "$(esde_tilde "$f.home") ($name's settings, saves and assets: delete it yourself if you don't need them)"
     forget emulator "$f"
 done < <(rows emulator)
+# files in a folder Curator made for an emulator (an unpacked release) are
+# counted per folder rather than listed
+declare -A UNPACKED=()
+EMUDIRS=()
+while IFS=$'\t' read -r d _; do [ -n "$d" ] && EMUDIRS+=("$d"); done < <(rows emudir)
+in_emudir() { local d; for d in "${EMUDIRS[@]}"; do [[ "$1" == "$d"/* ]] && { printf '%s\n' "$d"; return 0; }; done; return 1; }
 while IFS=$'\t' read -r f sum; do
     [ -n "$f" ] || continue
     if [ -f "$f" ] && [ "$(sha256sum "$f" | cut -d' ' -f1)" = "$sum" ]; then
-        say "delete $(esde_tilde "$f") (put there by Curator)"
+        if ud="$(in_emudir "$f")"; then UNPACKED[$ud]=$(( ${UNPACKED[$ud]:-0} + 1 ))
+        else say "delete $(esde_tilde "$f") (put there by Curator)"; fi
         if [ "$DRY" -eq 0 ]; then rm -f "$f"; rmdir "$(dirname "$f")" "$(dirname "$(dirname "$f")")" 2>/dev/null || true; fi
     elif [ -e "$f" ]; then
         keep "$(esde_tilde "$f") changed since Curator copied it"
     fi
     forget emufile "$f"
 done < <(rows emufile)
+# folders Curator made for emulators: removed once only empty folders are left
+while IFS=$'\t' read -r d name; do
+    [ -n "$d" ] || continue
+    [ -z "${UNPACKED[$d]:-}" ] || say "delete ${UNPACKED[$d]} file(s) Curator unpacked in $(esde_tilde "$d")"
+    if [ -d "$d" ] && [ ! -L "$d" ]; then
+        if [ "$DRY" -eq 1 ]; then say "delete the folder $(esde_tilde "$d") ($name) once empty"
+        else
+            find "$d" -depth -type d -empty -delete 2>/dev/null
+            if [ -d "$d" ]; then keep "$(esde_tilde "$d") ($name: files of yours, or changed since Curator put them there)"
+            else say "delete the folder $(esde_tilde "$d") ($name)"; fi
+        fi
+    fi
+    forget emudir "$d"
+done < <(rows emudir)
+# Flatpaks Curator installed for your user (no password needed to remove them)
+FLATPAK="${ESDE_FLATPAK:-flatpak}"
+while IFS=$'\t' read -r id _; do
+    [ -n "$id" ] || continue
+    if command -v "$FLATPAK" > /dev/null && "$FLATPAK" info --user "$id" > /dev/null 2>&1; then
+        say "run: flatpak uninstall --user $id"
+        act "$FLATPAK" uninstall --user -y --noninteractive "$id" > /dev/null || keep "$id (flatpak uninstall failed)"
+        [ -d "$HOME/.var/app/$id" ] && keep "$(esde_tilde "$HOME/.var/app/$id") ($id's settings and saves: delete it yourself if you don't need them)"
+    fi
+    forget flatpak "$id"
+done < <(rows flatpak)
+while IFS=$'\t' read -r r _; do
+    [ -n "$r" ] || continue
+    if command -v "$FLATPAK" > /dev/null; then
+        if [ "$DRY" -eq 0 ] && [ -n "$("$FLATPAK" list --user --app --columns=origin 2>/dev/null | grep -x "$r")" ]; then
+            keep "the $r Flatpak remote (other apps of yours come from it)"
+        else
+            say "run: flatpak remote-delete --user $r (runtimes left over: flatpak uninstall --user --unused)"
+            act "$FLATPAK" remote-delete --user "$r" > /dev/null 2>&1 || keep "the $r Flatpak remote (still in use: flatpak uninstall --user --unused, then flatpak remote-delete --user $r)"
+        fi
+    fi
+    forget flatpakremote "$r"
+done < <(rows flatpakremote)
 while IFS=$'\t' read -r k _; do [ -n "$k" ] && forget seen "$k"; done < <(rows seen)
 # system packages: other programs may use them, and removing them needs
 # your password, so they're left to you
