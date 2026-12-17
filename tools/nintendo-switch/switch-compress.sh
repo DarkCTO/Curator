@@ -3,7 +3,7 @@
 # or decompress NSZ/XCZ back to NSP/XCI, one output file per input.
 #
 # Usage: switch-compress.sh [-D] [-o <output_dir>] [-k prod.keys] [-l <level>]
-#                           [-B] [-s <exp>] [-L] [-K] [-V] [-w] [-t <threads>]
+#                           [-B] [-s <exp>] [-L] [-K] [-V] [-n] [-w] [-t <threads>]
 #                           [--pure-bash] [<file-or-dir> ...]
 #
 # Inspired by nsz (https://github.com/nicoboss/nsz), the same way
@@ -56,6 +56,7 @@ DECOMPRESS=0
 KEEP=0
 VERIFY=0
 OVERWRITE=0
+DRY=0
 THREADS=""
 PURE=0
 INPUTS=()
@@ -63,7 +64,7 @@ INPUTS=()
 usage() {
     cat >&2 <<EOF
 Usage: $0 [-D] [-o <output_dir>] [-k prod.keys] [-l <level>] [-B] [-s <exp>]
-          [-L] [-K] [-V] [-w] [-t <threads>] [--pure-bash] [<file-or-dir> ...]
+          [-L] [-K] [-V] [-n] [-w] [-t <threads>] [--pure-bash] [<file-or-dir> ...]
 
   (default)        compress .nsp -> .nsz and .xci -> .xcz
   -D, --decompress decompress .nsz -> .nsp and .xcz -> .xci (solid or block);
@@ -79,6 +80,7 @@ Usage: $0 [-D] [-o <output_dir>] [-k prod.keys] [-l <level>] [-B] [-s <exp>]
   -K, --keep       keep delta-fragment NCAs and, for XCIs, the non-game
                    partitions (both dropped by default, as nsz does)
   -V, --verify     after compressing, decompress and check every NCA's hash
+  -n               dry run: show what each file would become, write nothing
   -w, --overwrite  replace existing output files (default: skip them)
   -t <n>           compression threads (default: all cores)
   --pure-bash      use the bash implementation instead of bin/smtool (slow,
@@ -99,6 +101,7 @@ while [ $# -gt 0 ]; do
         -K|--keep) KEEP=1; shift ;;
         -V|--verify) VERIFY=1; shift ;;
         -w|--overwrite) OVERWRITE=1; shift ;;
+        -n|--dry-run) DRY=1; shift ;;
         -t|--threads) THREADS="$2"; shift 2 ;;
         --pure-bash|--pure) PURE=1; shift ;;
         -h|--help) usage ;;

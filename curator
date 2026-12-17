@@ -2,7 +2,7 @@
 # curator - Curator's terminal UI.
 #
 #   ./curator              open the main menu
-#   ./curator <tool>       jump straight to a tool, e.g. ./curator switch
+#   ./curator <tool>       jump straight to a tool, e.g. ./curator nintendo-switch
 #
 # Tools are discovered automatically: any tools/<name>/tui.sh is listed
 # under Tools. A tool's tui.sh declares its menu entry with two header
@@ -33,19 +33,71 @@ discover_tools() {
 
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/curator"
 CONF="$CONF_DIR/curator.conf"
-GAMES_DIR=""
+
+# Media library folders, set in Setup. Tools get them through the
+# environment (CURATOR_GAMES_DIR etc.) and use them as their default folder.
+MEDIA_KEYS=(GAMES_DIR MOVIES_DIR TV_DIR MUSIC_DIR BOOKS_DIR PHOTOS_DIR)
+declare -A MEDIA_LABEL=([GAMES_DIR]="Games" [MOVIES_DIR]="Movies" [TV_DIR]="TV shows"
+                        [MUSIC_DIR]="Music" [BOOKS_DIR]="Books" [PHOTOS_DIR]="Photos")
+for k in "${MEDIA_KEYS[@]}"; do declare "$k="; done
 
 # Plain KEY=value lines, never sourced; only known keys are read.
 load_settings() {
     [ -f "$CONF" ] || return 0
     local key value
     while IFS='=' read -r key value; do
-        case "$key" in GAMES_DIR) GAMES_DIR="$value" ;; esac
+        [[ " ${MEDIA_KEYS[*]} " == *" $key "* ]] && printf -v "$key" '%s' "$value"
     done < "$CONF"
 }
 save_settings() {
+    local k
     mkdir -p "$CONF_DIR"
-    printf 'GAMES_DIR=%s\n' "$GAMES_DIR" > "$CONF"
+    for k in "${MEDIA_KEYS[@]}"; do printf '%s=%s\n' "$k" "${!k}"; done > "$CONF"
+}
+export_settings() {
+    local k
+    for k in "${MEDIA_KEYS[@]}"; do export "CURATOR_$k=${!k}"; done
+}
+
+# set_media_dir <key> - choose (or clear) one media folder.
+set_media_dir() {
+    local key="$1" label="${MEDIA_LABEL[$1]}" d
+    TUI_BACKTITLE="Curator > Setup"
+    local rc=0
+    if [ -n "${!key}" ]; then
+        tui_yesno "$label folder" "Currently:
+$(tui_tilde "${!key}")
+
+Choose another folder, or clear it?" "Choose" "Clear"
+        rc=$?
+        [ "$rc" -le 1 ] || return 1     # Esc
+    fi
+    if [ "$rc" -eq 1 ]; then
+        printf -v "$key" '%s' ""
+    else
+        d="$(tui_pick_dir "Choose your ${label,,} folder" "${!key:-$HOME}")" || return 1
+        printf -v "$key" '%s' "$d"
+    fi
+    save_settings
+    export_settings
+}
+
+setup_menu() {
+    local choice k v
+    while true; do
+        TUI_BACKTITLE="Curator > Setup"
+        local -a items=()
+        for k in "${MEDIA_KEYS[@]}"; do
+            v="${!k}"
+            if [ -z "$v" ]; then v="(not set)"
+            elif [ ! -d "$v" ]; then v="$(tui_tilde "$v") (missing)"
+            else v="$(tui_tilde "$v")"; fi
+            items+=("$k" "$(printf '%-9s %s' "${MEDIA_LABEL[$k]}:" "$v")")
+        done
+        choice="$(tui_menu "Setup" "Where each kind of media lives. Tools use these as their default folders (each tool can still be pointed elsewhere in its own Setup).
+Saved to $(tui_tilde "$CONF")" "${items[@]}")" || return
+        set_media_dir "$choice"
+    done
 }
 
 # Tools that take part in Games: "<dir>\t<name>" lines.
@@ -92,9 +144,10 @@ Every tool that knows games reads the files it understands. This takes a moment 
 games_set_dir() {
     local d
     TUI_BACKTITLE="Curator > Games"
-    d="$(tui_pick_dir "Choose your game library folder" "${GAMES_DIR:-$HOME}")" || return 1
+    d="$(tui_pick_dir "Choose your games folder" "${GAMES_DIR:-$HOME}")" || return 1
     GAMES_DIR="$d"
     save_settings
+    export_settings
 }
 
 games_menu() {
@@ -107,7 +160,7 @@ games_menu() {
     games_scan
     while true; do
         TUI_BACKTITLE="Curator > Games"
-        local -a items=("folder" "Library: $(tui_tilde "$GAMES_DIR") (change)" "rescan" "Scan again")
+        local -a items=("folder" "Folder: $(tui_tilde "$GAMES_DIR") (change; also in Setup)" "rescan" "Scan again")
         for (( i = 0; i < ${#G_ID[@]}; i++ )); do
             items+=("$((i + 1))" "[${G_TNAME[i]}] ${G_NAME[i]}  ($(sed 's/, [0-9]* files\{0,1\}$//' <<< "${G_SUM[i]}"))")
         done
@@ -174,10 +227,12 @@ main_menu() {
         choice="$(TUI_CANCEL_LABEL="Quit" tui_menu "Curator" "What would you like to do?" \
             "Games" "Your game library, grouped by title, from every tool" \
             "Tools" "Utilities for specific kinds of media" \
+            "Setup" "Your media folders: games, movies, TV shows, music, books, photos" \
             "About" "About Curator and how to use this menu")" || break
         case "$choice" in
             Games) games_menu ;;
             Tools) tools_menu ;;
+            Setup) setup_menu ;;
             About) about ;;
         esac
     done
@@ -185,6 +240,7 @@ main_menu() {
 }
 
 load_settings
+export_settings
 if [ $# -gt 0 ]; then
     run_tool "$1"
     clear

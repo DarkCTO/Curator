@@ -6,7 +6,7 @@ Curator automates cataloging all of your digital media. Curator decides
 
 ## Status
 
-Early setup. The first tool is `switch`, for Nintendo Switch games. Its
+Early setup. The first tool is `nintendo-switch`, for Nintendo Switch games. Its
 jobs come in pairs that undo each other: `switch-merge` (merge base game +
 update + DLC into one NSP per game) and `switch-split`, `switch-compress`
 (NSP/XCI → NSZ/XCZ, a native reimplementation inspired by nsz) and
@@ -21,12 +21,18 @@ across every tool.
 ## Running Curator
 
 ```
-./curator           # menu: Games, Tools > Switch, ...
-./curator switch    # jump straight to a tool
+./curator                  # menu: Games, Tools > Switch, Setup, About
+./curator nintendo-switch  # jump straight to a tool
 ```
 
-**Games** asks once for your library folder (saved in
-`~/.config/curator/curator.conf`), runs every tool's scan over it and its
+**Setup** holds where each kind of media lives: games, movies, TV shows,
+music, books and photos (saved in `~/.config/curator/curator.conf`). Tools
+get them as `CURATOR_GAMES_DIR`, `CURATOR_MOVIES_DIR`, `CURATOR_TV_DIR`,
+`CURATOR_MUSIC_DIR`, `CURATOR_BOOKS_DIR` and `CURATOR_PHOTOS_DIR` and use
+them as their default folders; each tool can still be pointed elsewhere in
+its own Setup.
+
+**Games** uses the games folder (it asks for one if it isn't set), runs every tool's scan over it and its
 subfolders, and lists every game it found, by title. Pick a game to get
 its files and the operations its tool offers for the whole game (for
 Switch: check, merge, group, ungroup); pick a file for the per-file ones
@@ -36,7 +42,7 @@ The terminal UI is plain bash and needs `whiptail` (Arch: `libnewt`).
 `fzf` is optional; when it's installed, the folder browser can search with it.
 
 **Every tool also works on its own.** If you only need one tool and not
-Curator's automation, copy its folder (e.g. `tools/switch/`) anywhere and run
+Curator's automation, copy its folder (e.g. `tools/nintendo-switch/`) anywhere and run
 its own menu, `./tui.sh`. No other part of Curator is needed.
 
 For tool authors: a tool appears under Tools when it has a
@@ -68,4 +74,4 @@ its own README.
 
 | Tool | What it does |
 | --- | --- |
-| [`switch`](tools/switch/README.md) | Nintendo Switch utilities. `switch-scan.sh` lists game files (NSP/NSZ/XCI/XCZ) grouped by game, `switch-check.sh` shows everything inside one (titles, names, tickets, NCAs, sections, problems; `-V` verifies hashes), and `switch-group.sh` / `switch-ungroup.sh` move files into a folder per game and back. `switch-merge.sh` merges base game + update + DLC files (`.nsp`/`.xci`) into one installable NSP per title. `switch-split.sh` splits files holding several titles into one NSP per title. `switch-decrypt.sh` decrypts the NCAs inside NSP/XCI files with your keys and `switch-encrypt.sh` restores the exact original. `switch-compress.sh` compresses NSP/XCI to NSZ/XCZ and `switch-decompress.sh` turns them back, with their own implementation (no nsz needed); like merge, it has a fast compiled path and `--pure-bash`. Requires your own `prod.keys`. Build the fast path once with `make -C tools/switch/src/smtool` (needs OpenSSL and zstd dev headers), or run either script with `--pure-bash`. |
+| [`nintendo-switch`](tools/nintendo-switch/README.md) | Nintendo Switch utilities. `switch-scan.sh` lists game files (NSP/NSZ/XCI/XCZ) grouped by game, `switch-check.sh` shows everything inside one (titles, names, tickets, NCAs, sections, problems; `-V` verifies hashes), and `switch-group.sh` / `switch-ungroup.sh` move files into a folder per game and back. `switch-merge.sh` merges base game + update + DLC files (`.nsp`/`.xci`) into one installable NSP per title. `switch-split.sh` splits files holding several titles into one NSP per title. `switch-decrypt.sh` decrypts the NCAs inside NSP/XCI files with your keys and `switch-encrypt.sh` restores the exact original. `switch-compress.sh` compresses NSP/XCI to NSZ/XCZ and `switch-decompress.sh` turns them back, with their own implementation (no nsz needed); like merge, it has a fast compiled path and `--pure-bash`. Requires your own `prod.keys`. Build the fast path once with `make -C tools/nintendo-switch/src/smtool` (needs OpenSSL and zstd dev headers), or run either script with `--pure-bash`. |

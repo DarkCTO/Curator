@@ -192,7 +192,32 @@ crypt_collect_inputs() {
         fi
     done
     [ "${#FILES[@]}" -gt 0 ] || { echo "No .nsp/.xci files found in given inputs" >&2; exit 1; }
-    mkdir -p "$OUT_DIR"
+    [ "${DRY:-0}" -eq 1 ] || mkdir -p "$OUT_DIR"
+}
+
+# crypt_preview <in> <out> <tag> - the dry run for one file: how many NCAs
+# would change, how many are already in the wanted state, and which lack
+# a ticket.
+crypt_preview() {
+    local in="$1" out="$2" tag="$3" line off size name tk plain magic rid
+    local change=0 same=0 noticket=0 bad=0 want verb
+    if [ "$ENCRYPT" -eq 1 ]; then want=0; verb=encrypt; else want=1; verb=decrypt; fi
+    if ! crypt_collect "$in" 2>/dev/null; then echo "==> [$tag] Can't read this file"; return 0; fi
+    for line in "${CRYPT_NCAS[@]+"${CRYPT_NCAS[@]}"}"; do
+        read -r off size name tk plain magic rid <<< "$line"
+        if [ "$magic" -ne 1 ]; then bad=$((bad + 1))
+        elif [ "$plain" -eq "$want" ]; then same=$((same + 1))
+        elif [[ "$rid" =~ [1-9a-f] ]] && [ "$tk" = "-" ]; then noticket=$((noticket + 1))
+        else change=$((change + 1)); fi
+    done
+    echo "==> [$tag] Would $verb $change of ${#CRYPT_NCAS[@]} NCA(s) -> $out"
+    [ "$same" -eq 0 ] || echo "      $same already ${verb}ed: copied unchanged"
+    if [ "$noticket" -gt 0 ]; then
+        if [ "$ENCRYPT" -eq 1 ]; then echo "      $noticket without a ticket: encrypting this file will FAIL"
+        else echo "      $noticket without a ticket: left encrypted"; fi
+    fi
+    [ "$bad" -eq 0 ] || echo "      $bad unreadable (not NCA3, or wrong keys): copied unchanged"
+    return 0
 }
 
 # crypt_run_batch - processes every file in FILES, each in its own
@@ -214,6 +239,10 @@ crypt_run_batch() {
             echo "==> [$tag] Skipping: $out already exists (use -w to overwrite)"
             SKIPPED+=("$tag"); continue
         fi
+        if [ "${DRY:-0}" -eq 1 ]; then
+            crypt_preview "$in" "$out" "$tag"
+            OK+=("$tag"); continue
+        fi
         start=$SECONDS
         # Per-file isolation, same pattern as switch-merge.sh (see README
         # "The debugging story" for why it isn't `if ( set -e; ... )`).
@@ -231,8 +260,9 @@ crypt_run_batch() {
         fi
     done
     echo
-    echo "==> Batch summary: ${#OK[@]} succeeded, ${#FAILED[@]} failed, ${#SKIPPED[@]} skipped"
-    for t in "${OK[@]+"${OK[@]}"}"; do echo "  OK   $t"; done
+    if [ "${DRY:-0}" -eq 1 ]; then echo "==> Batch summary (dry run, nothing written): ${#OK[@]} would be written, ${#SKIPPED[@]} skipped"
+    else echo "==> Batch summary: ${#OK[@]} succeeded, ${#FAILED[@]} failed, ${#SKIPPED[@]} skipped"; fi
+    for t in "${OK[@]+"${OK[@]}"}"; do if [ "${DRY:-0}" -eq 1 ]; then echo "  WOULD $t"; else echo "  OK   $t"; fi; done
     for t in "${FAILED[@]+"${FAILED[@]}"}"; do echo "  FAIL $t"; done
     for t in "${SKIPPED[@]+"${SKIPPED[@]}"}"; do echo "  SKIP $t"; done
     [ "${#FAILED[@]}" -eq 0 ]

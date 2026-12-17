@@ -2,7 +2,7 @@
 # switch-decompress.sh - decompress Nintendo Switch NSZ/XCZ files back to
 # NSP/XCI, one output file per input. The reverse of switch-compress.sh.
 #
-# Usage: switch-decompress.sh [-o <output_dir>] [-k prod.keys] [-w]
+# Usage: switch-decompress.sh [-o <output_dir>] [-k prod.keys] [-n] [-w]
 #                             [-t <threads>] [--pure-bash] [<file-or-dir> ...]
 #
 # Reads any standard NSZ or XCZ (solid or block NCZs), including ones made
@@ -40,6 +40,7 @@ KEYS="$HOME/.switch/prod.keys"
 OUT_DIR=""
 DECOMPRESS=1
 OVERWRITE=0
+DRY=0
 THREADS=""
 PURE=0
 INPUTS=()
@@ -48,7 +49,7 @@ LEVEL=18; BLOCK=0; BLOCK_EXP=0; LONG=0; KEEP=0; VERIFY=0
 
 usage() {
     cat >&2 <<EOF
-Usage: $0 [-o <output_dir>] [-k prod.keys] [-w] [-t <threads>] [--pure-bash]
+Usage: $0 [-o <output_dir>] [-k prod.keys] [-n] [-w] [-t <threads>] [--pure-bash]
           [<file-or-dir> ...]
 
   decompress .nsz -> .nsp and .xcz -> .xci (solid or block), checking
@@ -56,6 +57,7 @@ Usage: $0 [-o <output_dir>] [-k prod.keys] [-w] [-t <threads>] [--pure-bash]
 
   -o <dir>         output directory (default: decompressed/ next to this script)
   -k <file>        keys file (default: ~/.switch/prod.keys)
+  -n               dry run: show what each file would become, write nothing
   -w, --overwrite  replace existing output files (default: skip them)
   -t <n>           threads (default: all cores)
   --pure-bash      use the bash implementation instead of bin/smtool (slow,
@@ -69,6 +71,7 @@ while [ $# -gt 0 ]; do
         -o) OUT_DIR="$2"; shift 2 ;;
         -k) KEYS="$2"; shift 2 ;;
         -w|--overwrite) OVERWRITE=1; shift ;;
+        -n|--dry-run) DRY=1; shift ;;
         -t|--threads) THREADS="$2"; shift 2 ;;
         --pure-bash|--pure) PURE=1; shift ;;
         -h|--help) usage ;;

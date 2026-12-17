@@ -1,6 +1,6 @@
 # switch-merge
 
-> **Curator note:** This tool lives at `tools/switch/` in Curator (the folder was renamed from `switch-merge`; the script is still `switch-merge.sh`).
+> **Curator note:** This tool lives at `tools/nintendo-switch/` in Curator (the folder was renamed from `switch-merge`; the script is still `switch-merge.sh`).
 > The prebuilt `nstool`/`hacpack`/`hactool` binaries that this document
 > describes as "vendored in `bin/`" were deliberately **not** imported. The
 > merge pipeline never uses them. If you need them for manual debugging,

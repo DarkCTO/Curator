@@ -3,7 +3,7 @@
 # with your own keys, one output file per input. The reverse of
 # switch-encrypt.sh.
 #
-# Usage: switch-decrypt.sh [-o <output_dir>] [-k prod.keys] [--compat] [-V] [-w]
+# Usage: switch-decrypt.sh [-o <output_dir>] [-k prod.keys] [--compat] [-V] [-n] [-w]
 #                       [--pure-bash] [<file-or-dir> ...]
 #
 # A decrypted NCA has the same size and name as the original: its header and
@@ -55,12 +55,13 @@ ENCRYPT=0
 COMPAT=0
 VERIFY=0
 OVERWRITE=0
+DRY=0
 PURE=0
 INPUTS=()
 
 usage() {
     cat >&2 <<USAGE
-Usage: $0 [-o <output_dir>] [-k prod.keys] [--compat] [-V] [-w] [--pure-bash]
+Usage: $0 [-o <output_dir>] [-k prod.keys] [--compat] [-V] [-n] [-w] [--pure-bash]
           [<file-or-dir> ...]
 
   -o <dir>         output directory (default: decrypted/ next to this script)
@@ -69,6 +70,7 @@ Usage: $0 [-o <output_dir>] [-k prod.keys] [--compat] [-V] [-w] [--pure-bash]
                    back the original (reads the output once more)
   --compat         also mark sections unencrypted so other tools read them
                    (switch-encrypt.sh still restores the original exactly)
+  -n               dry run: show what each file would become, write nothing
   -w, --overwrite  replace existing output files (default: skip them)
   --pure-bash      use the bash implementation instead of bin/smtool (slow,
                    no compiled helper needed). --pure is an alias.
@@ -83,6 +85,7 @@ while [ $# -gt 0 ]; do
         --compat) COMPAT=1; shift ;;
         -V|--verify) VERIFY=1; shift ;;
         -w|--overwrite) OVERWRITE=1; shift ;;
+        -n|--dry-run) DRY=1; shift ;;
         --pure-bash|--pure) PURE=1; shift ;;
         -h|--help) usage ;;
         -*) usage ;;

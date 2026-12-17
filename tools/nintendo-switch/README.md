@@ -1,6 +1,6 @@
 # switch-merge
 
-> **Curator note:** This tool lives at `tools/switch/` in Curator (the folder was renamed from `switch-merge`; the script is still `switch-merge.sh`).
+> **Curator note:** This tool lives at `tools/nintendo-switch/` in Curator (the folder was renamed from `switch-merge`; the script is still `switch-merge.sh`).
 > The prebuilt `nstool`/`hacpack`/`hactool` binaries that this document
 > describes as "vendored in `bin/`" were deliberately **not** imported. The
 > merge pipeline never uses them. If you need them for manual debugging,
@@ -182,20 +182,38 @@
 >
 > **Menu (TUI):** run `./tui.sh` in this folder. It works on its own, so
 > this folder can be copied anywhere without the rest of Curator; inside
-> Curator it's also under `./curator` > Tools > Switch. It offers
-> setup checks (keys, smtool, with a build button), saved settings, a
-> **Library** (games grouped by title from switch-scan; pick a game for
-> its files and check / merge / group / ungroup; pick a file for check,
-> check with hash verification, its components one by one, and
-> compress / decompress / decrypt / encrypt / split), **Scan & preview**, a merge screen with live output, a **Split**
-> screen (with a dry-run preview), a **Compress** screen (NSP/XCI ⇄
-> NSZ/XCZ with level, solid/block, keep and verify options; decompressing
-> runs switch-decompress.sh), a **Decrypt / encrypt** screen (format and
-> verify options) and logs saved in `tools/switch/logs/`. Preview runs `switch-merge.sh --list`, a Curator
+> Curator it's also under `./curator` > Tools > Switch. The main menu:
+>
+> - **Setup**: the games folder (every job's default folder; without one,
+>   Curator's games folder from Curator > Setup is used), keys file,
+>   fast/pure-bash mode, smtool build, required programs, build tools, and
+>   the logs of every job.
+> - **Browse**: games grouped by title (switch-scan); pick a game for its
+>   files and check / merge / group / ungroup; pick a file for check, check
+>   with hash verification, its components one by one, and compress /
+>   decompress / decrypt / encrypt / split.
+> - **Merge, Split, Compress, Decompress, Decrypt, Encrypt, Group,
+>   Ungroup**: one screen per batch job. Each uses the games folder unless
+>   given its own input (and output) folder, keeps its own options
+>   (compression level, solid/block, keep, verify; decrypt format and
+>   verify; encrypt's guessing for other tools' files), and has a
+>   **Preview** that runs the job's dry run (`-n`, or `--list` for merge)
+>   to show what would be written, moved or skipped without changing
+>   anything, a run with live output and a summary, and its own logs.
+>   Logs are saved in `tools/nintendo-switch/logs/`.
+>
+> Preview is a menu item rather than a button next to Select/Back:
+> whiptail can only show two buttons.
+>
+> Merge's preview runs `switch-merge.sh --list`, a Curator
 > addition that classifies the inputs and prints one
 > `ENTRY<TAB>type<TAB>base_id<TAB>version<TAB>source` line per title (or
 > `ERROR<TAB>source<TAB>message`) without merging. For XCIs it reads only
 > the Meta NCAs instead of unpacking the whole secure partition.
+>
+> **Dry runs:** switch-compress, switch-decompress, switch-decrypt,
+> switch-encrypt, switch-split, switch-group and switch-ungroup take `-n`
+> to report what they would do without writing anything.
 
 
 Merges a Nintendo Switch base-game NSP with (optionally) its update NSP

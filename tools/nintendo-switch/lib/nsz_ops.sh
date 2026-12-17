@@ -106,7 +106,7 @@ nsz_collect_inputs() {
         fi
     done
     [ "${#FILES[@]}" -gt 0 ] || { echo "No .${IN_EXTS[0]}/.${IN_EXTS[1]} files found in given inputs" >&2; exit 1; }
-    mkdir -p "$OUT_DIR"
+    [ "${DRY:-0}" -eq 1 ] || mkdir -p "$OUT_DIR"
 }
 
 # out_name <input> - the output path: .nsp<->.nsz, .xci<->.xcz.
@@ -395,6 +395,10 @@ nsz_run_batch() {
             SKIPPED+=("$tag")
             continue
         fi
+        if [ "${DRY:-0}" -eq 1 ]; then
+            echo "==> [$tag] Would write $out ($(human "$(stat -c%s "$in")") in)"
+            OK+=("$tag"); continue
+        fi
         start=$SECONDS
         # Same per-file isolation as switch-merge.sh's merge_group: a bare
         # subshell statement with the outer errexit toggled around it (see
@@ -423,8 +427,9 @@ nsz_run_batch() {
     done
 
     echo
-    echo "==> Batch summary: ${#OK[@]} succeeded, ${#FAILED[@]} failed, ${#SKIPPED[@]} skipped"
-    for t in "${OK[@]+"${OK[@]}"}"; do echo "  OK   $t"; done
+    if [ "${DRY:-0}" -eq 1 ]; then echo "==> Batch summary (dry run, nothing written): ${#OK[@]} would be written, ${#SKIPPED[@]} skipped"
+    else echo "==> Batch summary: ${#OK[@]} succeeded, ${#FAILED[@]} failed, ${#SKIPPED[@]} skipped"; fi
+    for t in "${OK[@]+"${OK[@]}"}"; do if [ "${DRY:-0}" -eq 1 ]; then echo "  WOULD $t"; else echo "  OK   $t"; fi; done
     for t in "${FAILED[@]+"${FAILED[@]}"}"; do echo "  FAIL $t"; done
     for t in "${SKIPPED[@]+"${SKIPPED[@]}"}"; do echo "  SKIP $t"; done
 

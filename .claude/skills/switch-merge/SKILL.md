@@ -2,19 +2,19 @@
 name: switch-merge
 description: Merge Nintendo Switch base game + update + DLC NSPs into single installable NSP(s), one per title (1G1R). Use when the user asks to merge/combine Switch game files, build an installable NSP from base+update+DLC, or troubleshoot a switch-merge.sh run (BKTR errors, digest errors, titlekey errors, wrong output name/version).
 argument-hint: [extra switch-merge.sh flags, e.g. -o <dir> or specific files/dirs]
-allowed-tools: Bash(*/tools/switch/switch-merge.sh *) Bash(find *) Bash(ls *)
+allowed-tools: Bash(*/tools/nintendo-switch/switch-merge.sh *) Bash(find *) Bash(ls *)
 ---
 
-Run `${CLAUDE_PROJECT_DIR}/tools/switch/switch-merge.sh $ARGUMENTS`.
-The tool lives in Curator's `tools/switch/` directory.
+Run `${CLAUDE_PROJECT_DIR}/tools/nintendo-switch/switch-merge.sh $ARGUMENTS`.
+The tool lives in Curator's `tools/nintendo-switch/` directory.
 
-With no arguments, it auto-scans its own directory (`tools/switch/`)
+With no arguments, it auto-scans its own directory (`tools/nintendo-switch/`)
 for `.nsp`/`.xci` files, groups them by title, and writes merged output to
-`tools/switch/merged/`. Usually you'll want to pass the user's input
+`tools/nintendo-switch/merged/`. Usually you'll want to pass the user's input
 directory and an `-o` output directory explicitly instead.
 
-The default path needs `tools/switch/bin/smtool`, built once with
-`make -C tools/switch/src/smtool` (gcc + OpenSSL dev headers). If it
+The default path needs `tools/nintendo-switch/bin/smtool`, built once with
+`make -C tools/nintendo-switch/src/smtool` (gcc + OpenSSL dev headers). If it
 isn't built, either build it or pass `--pure` (slower, bash-only).
 
 ## What it does
@@ -37,7 +37,7 @@ failed title, read the group's own log lines above the summary (prefixed
 
 If a group fails, check the error against these **before** proposing new
 theories — full technical detail and the story behind each is in
-`tools/switch/README.md`'s "The debugging story" section:
+`tools/nintendo-switch/README.md`'s "The debugging story" section:
 
 - **"The titlekey for this Rights ID could not be found"** on later
   install (not from the script itself) — a titlekey-crypto NCA got
@@ -59,7 +59,7 @@ theories — full technical detail and the story behind each is in
   found"** — classification/grouping issue, not a merge bug.
 
 If an error doesn't match any of these, investigate the actual NCA/cnmt
-before editing `switch-merge.sh` — see `tools/switch/CLAUDE.md` for
+before editing `switch-merge.sh` — see `tools/nintendo-switch/CLAUDE.md` for
 the established investigation approach and prior findings.
 
 ## Requirements
@@ -67,6 +67,6 @@ the established investigation approach and prior findings.
 `~/.switch/prod.keys` must exist (or pass `-k <keys>`). The pipeline
 doesn't use `nstool`/`hacpack`/`hactool`. Curator doesn't include those
 prebuilt binaries. If you need them for manual debugging, build them from
-source as described in `tools/switch/README.md` ("Requirements"),
-applying `tools/switch/bin/patches/hactool-1.4.0-bktr-layout-fix.patch`
+source as described in `tools/nintendo-switch/README.md` ("Requirements"),
+applying `tools/nintendo-switch/bin/patches/hactool-1.4.0-bktr-layout-fix.patch`
 to hactool.
