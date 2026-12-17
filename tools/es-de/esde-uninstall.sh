@@ -246,6 +246,20 @@ while IFS=$'\t' read -r f sum; do
     fi
     forget emufile "$f"
 done < <(rows emufile)
+# system packages: other programs may use them, and removing them needs
+# your password, so they're left to you
+declare -A PKGS=()
+while IFS=$'\t' read -r name pm; do
+    [ -n "$name" ] || continue
+    PKGS[$pm]+="${PKGS[$pm]:+ }$name"
+    forget package "$name"
+done < <(rows package)
+for pm in "${!PKGS[@]}"; do
+    case "$pm" in
+        pacman) cmd="sudo pacman -Rs" ;; apt-get) cmd="sudo apt-get remove" ;; dnf) cmd="sudo dnf remove" ;; zypper) cmd="sudo zypper remove" ;; *) cmd="($pm) remove" ;;
+    esac
+    keep "system packages Curator installed with $pm: ${PKGS[$pm]} (remove them yourself if nothing else uses them: $cmd ${PKGS[$pm]})"
+done
 while IFS= read -r d; do
     [ -n "$d" ] || continue
     if [ -d "$d" ] && [ "$(basename "$d")" = es-de-resources ]; then

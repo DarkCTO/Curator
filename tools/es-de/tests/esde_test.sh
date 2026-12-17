@@ -514,6 +514,50 @@ EOF
     check "an emulator without a known source: install it yourself" [ $? -ne 0 ] && has "$W/o" "install it yourself"
     em setup --emulator delta fakesys > "$W/o" 2>&1
     check "an emulator ES-DE doesn't run for the system: refused" has "$W/o" "doesn't run DELTA"
+    # RetroArch: a stand-in package manager, a local fake buildbot
+    sed -i 's|</systemList>|    <system>\n        <name>retrosys</name>\n        <extension>.rt</extension>\n        <command label="Fake Core">%EMULATOR_RETROARCH% -L %CORE_RETROARCH%/fake_libretro.so %ROM%</command>\n    </system>\n    <system>\n        <name>retro2</name>\n        <extension>.rt</extension>\n        <command label="Other Core">%EMULATOR_RETROARCH% -L %CORE_RETROARCH%/other_libretro.so %ROM%</command>\n    </system>\n    <system>\n        <name>retro3</name>\n        <extension>.rt</extension>\n        <command label="Bad Core">%EMULATOR_RETROARCH% -L %CORE_RETROARCH%/bad_libretro.so %ROM%</command>\n    </system>\n</systemList>|' "$W/eres/es_systems.xml"
+    sed -i "s|</ruleList>|    <emulator name=\"RETROARCH\">\n        <rule type=\"systempath\">\n            <entry>curator-test-retroarch</entry>\n        </rule>\n    </emulator>\n    <core name=\"RETROARCH\">\n        <rule type=\"corepath\">\n            <entry>~/.config/retroarch/cores</entry>\n            <entry>$W/corepkg</entry>\n        </rule>\n    </core>\n</ruleList>|" "$W/eres/es_find_rules.xml"
+    cat > "$W/pkgtool" <<PKGEOF
+#!/usr/bin/env bash
+case "\$1" in
+    available) case "\$2" in retroarch|libretro-fake) exit 0 ;; esac; exit 1 ;;
+    installed) grep -qx "\$2" "$W/pkgstate" 2>/dev/null ;;
+    install) shift; for p in "\$@"; do echo "\$p" >> "$W/pkgstate"
+        case "\$p" in
+            retroarch) mkdir -p "$W/bin"; printf '#!/bin/sh\n' > "$W/bin/curator-test-retroarch"; chmod +x "$W/bin/curator-test-retroarch" ;;
+            libretro-fake) mkdir -p "$W/corepkg"; : > "$W/corepkg/fake_libretro.so" ;;
+        esac; done ;;
+esac
+PKGEOF
+    chmod +x "$W/pkgtool"
+    mkdir -p "$W/bb"; printf 'core bytes' > "$W/bb/other_libretro.so"; printf 'bad core' > "$W/bb/bad_libretro.so"
+    python3 -I - "$W/bb" <<'PYEOF'
+import sys, zipfile, os
+d = sys.argv[1]
+for n in ("other_libretro.so", "bad_libretro.so"):
+    with zipfile.ZipFile(os.path.join(d, n + ".zip"), "w") as z: z.write(os.path.join(d, n), n)
+PYEOF
+    printf '2026-01-01 %s other_libretro.so.zip\n2026-01-01 00000000 bad_libretro.so.zip\n' "$(cksum -a crc32b "$W/bb/other_libretro.so" | awk '{ printf "%08x", $1 }')" > "$W/bb/.index-extended"
+    rem() { PATH="$W/bin:$PATH" ESDE_PKG_TOOL="$W/pkgtool" ESDE_CORE_URL="file://$W/bb" em "$@"; }
+    rem status --tsv retrosys > "$W/o"
+    check "RetroArch: installable when the package manager has it" grep -q $'^EMU\tretrosys\tRETROARCH\tFake Core\tmissing\t-\tyes\tyes$' "$W/o"
+    rem -n setup retrosys > "$W/o" 2>&1
+    check "RetroArch dry run: one package install, with the core's package" has "$W/o" "would: run: $W/pkgtool install retroarch libretro-fake" && [ ! -e "$W/pkgstate" ]
+    rem setup retrosys > "$W/o" 2>&1
+    check "RetroArch: installed with its core's package" [ $? -eq 0 ] && [ -x "$W/bin/curator-test-retroarch" ] && [ -f "$W/corepkg/fake_libretro.so" ]
+    check "RetroArch: packages recorded for uninstall" grep -q $'^package\tretroarch\tcustom$' "$(esde_manifest)" && grep -q $'^package\tlibretro-fake\tcustom$' "$(esde_manifest)"
+    rem setup retrosys > "$W/o" 2>&1
+    check "RetroArch again: found, core found, nothing installed" has "$W/o" "Found RETROARCH" && has "$W/o" "Core fake_libretro.so:" && [ "$(wc -l < "$W/pkgstate")" -eq 2 ]
+    rem setup retro2 > "$W/o" 2>&1
+    check "a core with no package: from the buildbot, CRC32-checked" [ $? -eq 0 ] && has "$W/o" "checked: CRC32" && cmp -s "$HOME/.config/retroarch/cores/other_libretro.so" "$W/bb/other_libretro.so"
+    check "... recorded for uninstall" grep -q $'^emufile\t'"$HOME/.config/retroarch/cores/other_libretro.so"$'\t' "$(esde_manifest)"
+    rem setup retro3 > "$W/o" 2>&1
+    check "a core whose CRC32 doesn't match: discarded" [ $? -ne 0 ] && has "$W/o" "CRC32 mismatch" && [ ! -e "$HOME/.config/retroarch/cores/bad_libretro.so" ]
+    "$T/esde-uninstall.sh" -f > "$W/o" 2>&1
+    check "uninstall: system packages left to you, with the command" has "$W/o" "system packages Curator installed with custom: retroarch libretro-fake"
+    check "uninstall: the downloaded core deleted" [ ! -e "$HOME/.config/retroarch/cores/other_libretro.so" ]
+    check "uninstall: packages forgotten" not grep -q '^package' "$(esde_manifest)"
+    em setup fakesys > /dev/null 2>&1
     printf 'my own key' > "$W/eh/mine"; cp "$W/eh/mine" "$XDG_DATA_HOME/alpha/keys/key.bin"
     em setup fakesys > "$W/o" 2>&1
     check "your own copy of a file is kept" has "$W/o" "kept your own" && cmp -s "$W/eh/mine" "$XDG_DATA_HOME/alpha/keys/key.bin"

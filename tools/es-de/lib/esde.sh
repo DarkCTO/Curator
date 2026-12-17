@@ -97,6 +97,8 @@ esde_running() {
 #   customsys <file>:<system>            our <system> in custom es_systems.xml
 #   customfile <file>                    custom es_systems.xml we created
 #   cache    <path>                      merged games cache
+#   package  <name> <package manager>    system package we installed
+#                                        (uninstall says how to remove it)
 #   setting  <file> <name> <old value>   setting we changed (old value "-"
 #                                        when it wasn't set); first change
 #                                        only, so uninstall restores it

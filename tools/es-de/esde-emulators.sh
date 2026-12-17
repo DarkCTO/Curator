@@ -21,6 +21,11 @@
 #           latest release's AppImage from the emulator's own site
 #           (emulators.tsv), checked (SHA-256 / SHA-1 / size, as
 #           published) and saved in the app folder, where ES-DE finds it.
+#           RetroArch (ES-DE's default for many systems) is installed with
+#           the system's package manager (signed packages; sudo asks for your
+#           password), and the core ES-DE's command loads (e.g. Mesen for
+#           the NES) from the same packages when there is one, else from
+#           libretro's buildbot, checked against its listed CRC32.
 #           Then it gets the files it needs from the system's Curator tool
 #           (tui.sh --system-files: e.g. the Switch keys), copied where the
 #           emulator reads them unless you have your own there already.
@@ -72,7 +77,8 @@ say() { if [ "$DRY" -eq 1 ]; then echo "  would: $*"; else echo "  $*"; fi; }
 # ---------------------------------------------------------------- ES-DE's own files
 
 # system_info <system> - "EXT<TAB><extensions>" and one
-# "CMD<TAB><label><TAB><emulator name or ->" per command, default first.
+# "CMD<TAB><label><TAB><emulator name or -><TAB><RetroArch core file or ->"
+# per command, default first.
 # A system of your own in custom_systems/es_systems.xml wins, like in ES-DE.
 system_info() {
     local file="$RES/es_systems.xml" custom="$HOME_DIR/custom_systems/es_systems.xml"
@@ -85,8 +91,9 @@ system_info() {
             l = ""; if (match($0, /label="[^"]*"/)) l = substr($0, RSTART + 7, RLENGTH - 8)
             e = "-"; if (match($0, /%EMULATOR_[A-Za-z0-9_-]+%/)) e = substr($0, RSTART + 10, RLENGTH - 11)
             if (e == "OS-SHELL") e = "-"
-            n++; lab[n] = l; emu[n] = e }
-        /<\/system>/ { if (name == sys && !done) { print "EXT\t" ext; for (i = 1; i <= n; i++) print "CMD\t" lab[i] "\t" emu[i]; done = 1 } ins = 0 }
+            c = "-"; if (match($0, /%CORE_RETROARCH%\/[^ "<]+/)) c = substr($0, RSTART + 17, RLENGTH - 17)
+            n++; lab[n] = l; emu[n] = e; core[n] = c }
+        /<\/system>/ { if (name == sys && !done) { print "EXT\t" ext; for (i = 1; i <= n; i++) print "CMD\t" lab[i] "\t" emu[i] "\t" core[i]; done = 1 } ins = 0 }
     ' "$file"
 }
 
@@ -240,6 +247,150 @@ install_latest() {
     fi
 }
 
+# ---------------------------------------------------------------- RetroArch and its cores
+#
+# RetroArch publishes no checksummed Linux download (GitHub has its source
+# only; its buildbot's RetroArch.7z has no checksum), so Curator installs
+# it with the system's package manager, whose packages are signed. Cores
+# come from the same packages when the distribution has one (libretro-<core>);
+# otherwise from libretro's buildbot, checked against the CRC32 the
+# buildbot lists for each core (.index-extended).
+
+CORE_URL="${ESDE_CORE_URL:-https://buildbot.libretro.com/nightly/linux/$ARCH/latest}"
+
+# pkg_detect - sets PKG: pacman, apt-get, dnf or zypper (or "custom": the
+# test stand-in $ESDE_PKG_TOOL, called as "<tool> available|installed|install <pkg>...")
+pkg_detect() {
+    if [ -n "${ESDE_PKG_TOOL:-}" ]; then PKG=custom; return 0; fi
+    for PKG in pacman apt-get dnf zypper; do command -v "$PKG" > /dev/null && return 0; done
+    PKG=""; return 1
+}
+pkg_available() {
+    case "$PKG" in
+        custom)  "$ESDE_PKG_TOOL" available "$1" ;;
+        pacman)  pacman -Si "$1" > /dev/null 2>&1 ;;
+        apt-get) apt-cache show "$1" > /dev/null 2>&1 ;;
+        dnf)     dnf -q info "$1" > /dev/null 2>&1 ;;
+        zypper)  zypper -q info "$1" 2>/dev/null | grep -q '^Name' ;;
+        *) return 1 ;;
+    esac
+}
+pkg_installed() {
+    case "$PKG" in
+        custom)  "$ESDE_PKG_TOOL" installed "$1" ;;
+        pacman)  pacman -Q "$1" > /dev/null 2>&1 ;;
+        apt-get) dpkg -s "$1" 2>/dev/null | grep -q '^Status: install ok installed' ;;
+        dnf|zypper) rpm -q "$1" > /dev/null 2>&1 ;;
+        *) return 1 ;;
+    esac
+}
+pkg_command() {   # pkg_command - the install command, as words
+    case "$PKG" in
+        custom)  PKG_CMD=("$ESDE_PKG_TOOL" install) ;;
+        pacman)  PKG_CMD=(sudo pacman -S --needed) ;;
+        apt-get) PKG_CMD=(sudo apt-get install) ;;
+        dnf)     PKG_CMD=(sudo dnf install) ;;
+        zypper)  PKG_CMD=(sudo zypper install) ;;
+    esac
+}
+# pkg_install <package>... - installs them (sudo asks for your password);
+# records the ones that weren't installed before
+pkg_install() {
+    local p
+    local -a new=()
+    pkg_command
+    for p in "$@"; do pkg_installed "$p" || new+=("$p"); done
+    [ "${#new[@]}" -gt 0 ] || return 0
+    if [ "$DRY" -eq 1 ]; then say "run: ${PKG_CMD[*]} ${new[*]}"; return 0; fi
+    if [ "$PKG" != custom ] && [ ! -t 0 ]; then
+        echo "    Installing ${new[*]} needs your password: run this, then set up again:" >&2
+        echo "      ${PKG_CMD[*]} ${new[*]}" >&2
+        return 1
+    fi
+    echo "==> Installing with $PKG: ${PKG_CMD[*]} ${new[*]}"
+    [ "$PKG" = custom ] || echo "    (sudo asks for your password; the packages are signed by your distribution)"
+    "${PKG_CMD[@]}" "${new[@]}" || { echo "    The package manager failed." >&2; return 1; }
+    for p in "${new[@]}"; do pkg_installed "$p" && manifest_add package "$p" "$PKG"; done
+    return 0
+}
+
+# core_dirs - where ES-DE looks for RetroArch cores (its find rules)
+core_dirs() {
+    local f
+    for f in "$HOME_DIR/custom_systems/es_find_rules.xml" "$RES/es_find_rules.xml"; do
+        [ -f "$f" ] || continue
+        awk '/<core name="RETROARCH">/ { c = 1 } c && match($0, /<entry>[^<]*<\/entry>/) { print substr($0, RSTART + 7, RLENGTH - 15) } /<\/core>/ { c = 0 }' "$f"
+    done | while IFS= read -r d; do d="$(xml_unescape "$d")"; printf '%s\n' "${d/#\~/$HOME}"; done
+}
+find_core() {   # find_core <file> - the core's path, if ES-DE would find it
+    local d
+    while IFS= read -r d; do [ -f "$d/$1" ] && { printf '%s\n' "$d/$1"; return 0; }; done < <(core_dirs)
+    return 1
+}
+# core_package <file> - the distribution's package for a core, if any
+core_package() {
+    local n="${1%_libretro.so}" p
+    for p in "libretro-$n" "libretro-${n//_/-}"; do pkg_available "$p" && { echo "$p"; return 0; }; done
+    return 1
+}
+# fetch_core <file> <dir> - from libretro's buildbot, CRC32-checked
+fetch_core() {
+    local core="$1" dir="$2" line crc have
+    if [ "$DRY" -eq 1 ]; then say "download $core from $CORE_URL (checked against its listed CRC32) into $(esde_tilde "$dir")"; return 0; fi
+    safe_url "$CORE_URL/" || { echo "    Unexpected core address: $CORE_URL" >&2; return 1; }
+    line="$(curl -fsSL -m 60 "$CORE_URL/.index-extended" | awk -v z="$core.zip" '$3 == z { print; exit }')"
+    crc="$(awk '{ print tolower($2) }' <<< "$line")"
+    [[ "$crc" =~ ^[0-9a-f]{8}$ ]] || { echo "    The buildbot doesn't list $core (or its CRC32) for $ARCH: not downloaded." >&2; return 1; }
+    echo "==> Downloading $CORE_URL/$core.zip"
+    curl -fsSL -m 300 -o "$TMPD/core.zip" "$CORE_URL/$core.zip" || { echo "    Download failed." >&2; return 1; }
+    rm -rf "$TMPD/core"; mkdir -p "$TMPD/core"
+    unzip -q -o "$TMPD/core.zip" "$core" -d "$TMPD/core" 2>/dev/null && [ -f "$TMPD/core/$core" ] \
+        || { echo "    $core isn't in the download." >&2; return 1; }
+    have="$(cksum -a crc32b "$TMPD/core/$core" | awk '{ printf "%08x", $1 }')"
+    [ "$have" = "$crc" ] || { echo "    CRC32 mismatch (got $have, the buildbot lists $crc): discarded." >&2; return 1; }
+    [ ! -e "$dir/$core" ] || { echo "    $(esde_tilde "$dir/$core") already exists: kept." >&2; return 0; }
+    mkdir -p "$dir" && cp "$TMPD/core/$core" "$dir/$core" || return 1
+    manifest_add emufile "$dir/$core" "$(sha256sum "$dir/$core" | cut -d' ' -f1)"
+    echo "    Saved: $(esde_tilde "$dir/$core") (checked: CRC32)"
+}
+
+# setup_retroarch <core file or -> - RetroArch, then the core ES-DE's command loads
+setup_retroarch() {
+    local core="$1" found c cp dir
+    local -a plan=()
+    found="$(find_emulator RETROARCH)"
+    pkg_detect || true
+    if [ -n "$found" ]; then
+        echo "    Found RETROARCH: $(esde_tilde "$found") (yours: used as it is)"
+    elif [ -n "$PKG" ] && pkg_available retroarch; then
+        plan+=(retroarch); found="/usr/bin/retroarch"
+    else
+        echo "    RETROARCH isn't installed, and $([ -n "$PKG" ] && echo "$PKG has no retroarch package" || echo "no known package manager was found"). Install it yourself: the Flatpak (org.libretro.RetroArch) or the AppImage from retroarch.com in ~/Applications." >&2
+        rc=1; return 1
+    fi
+    if [ -n "$core" ] && [ "$core" != "-" ]; then
+        if c="$(find_core "$core")"; then
+            echo "    Core $core: $(esde_tilde "$c")"; core=""
+        elif [[ "$found" == /usr/* ]] && [ -n "$PKG" ] && cp="$(core_package "$core")"; then
+            plan+=("$cp"); core=""
+        fi
+    else
+        core=""
+    fi
+    if [ "${#plan[@]}" -gt 0 ]; then pkg_install "${plan[@]}" || { rc=1; return 1; }; fi
+    if [ -n "$core" ]; then
+        case "$found" in
+            *org.libretro.RetroArch*) dir="$HOME/.var/app/org.libretro.RetroArch/config/retroarch/cores" ;;
+            *) dir="$HOME/.config/retroarch/cores" ;;   # ES-DE's rule names this path as it is
+        esac
+        fetch_core "$core" "$dir" || { rc=1; return 1; }
+    fi
+    if [ "$DRY" -eq 0 ]; then
+        [ -n "$(find_emulator RETROARCH)" ] || { echo "    ES-DE still wouldn't find RetroArch." >&2; rc=1; }
+        [ -z "$1" ] || [ "$1" = "-" ] || find_core "$1" > /dev/null || { echo "    ES-DE still wouldn't find the core $1." >&2; rc=1; }
+    fi
+}
+
 # ---------------------------------------------------------------- setting it up
 
 expand_dest() {
@@ -279,9 +430,10 @@ configure() {
     done
 }
 
-# setup_emulator <NAME> <system>
+# setup_emulator <NAME> <system> [<RetroArch core file>]
 setup_emulator() {
     local found mine
+    if [ "$1" = RETROARCH ]; then setup_retroarch "${3:--}"; return; fi
     found="$(find_emulator "$1")"; mine="$(ours "$1")"
     if [ -n "$found" ] && [ "$found" != "$mine" ]; then
         echo "    Found $1: $(esde_tilde "$found") (yours: used as it is)"
@@ -328,6 +480,7 @@ status_one() {
         [ -n "$name" ] || continue
         label="$(xml_unescape "$label")"
         path="$(find_emulator "$name")"; known=no; reg "$name" && known=yes
+        [ "$name" = RETROARCH ] && pkg_detect && pkg_available retroarch && known=yes
         if [ -n "$path" ] && [ "$path" = "$(ours "$name")" ]; then state=curator
         elif [ -n "$path" ]; then state=found
         else state=missing; fi
@@ -337,14 +490,16 @@ status_one() {
             printf '  %s %-9s %s\n' "$([ "$name" = "$def" ] && echo '*' || echo ' ')" "$name" "$(case "$state" in
                 curator) echo "installed by Curator: $(esde_tilde "$path")" ;;
                 found)   echo "installed: $(esde_tilde "$path")" ;;
-                missing) [ "$known" = yes ] && echo "not installed (Curator can download it)" || echo "not installed (install it yourself)" ;;
+                missing) if [ "$known" = no ]; then echo "not installed (install it yourself)"
+                         elif [ "$name" = RETROARCH ]; then echo "not installed (Curator can install it with $PKG)"
+                         else echo "not installed (Curator can download it)"; fi ;;
             esac)"
         fi
     done < <(emus_of "$info")
 }
 
 setup_one() {
-    local sys="$1" folder="$2" info="$3" emu games label
+    local sys="$1" folder="$2" info="$3" emu games label core
     emu="$WANT"
     if [ -z "$emu" ]; then
         emu="$(awk -F'\t' '$1 == "CMD" { print $3; exit }' <<< "$info")"
@@ -359,8 +514,9 @@ setup_one() {
     if [ "$emu" = "-" ] || [ -z "$emu" ]; then
         echo "==> $sys: ES-DE's default isn't an emulator Curator can set up ($label)"; return
     fi
+    core="$(awk -F'\t' -v e="$emu" '$1 == "CMD" && $3 == e { print $4; exit }' <<< "$info")"
     echo "==> $sys: $label$([ -z "$WANT" ] && echo " (ES-DE's default)")"
-    setup_emulator "$emu" "$sys"
+    setup_emulator "$emu" "$sys" "$core"
 }
 
 # ---------------------------------------------------------------- main

@@ -435,7 +435,8 @@ emulator_menu() {   # emulator_menu <system> <NAME> <label> <state> <path> <know
     esac
     local -a items=()
     case "$state:$known" in
-        missing:yes) items+=("setup" ">> Download the latest release and set it up") ;;
+        missing:yes) if [ "$name" = RETROARCH ]; then items+=("setup" ">> Install it with the system's package manager, with the core ES-DE uses (asks for your password)")
+                     else items+=("setup" ">> Download the latest release and set it up"); fi ;;
         curator:*)   items+=("setup" ">> Update to the latest release; set up its files again") ;;
         found:*)     items+=("setup" ">> Set up its files (e.g. keys) where it reads them") ;;
     esac
