@@ -16,7 +16,7 @@ from [libretro-database](https://github.com/libretro/libretro-database)
 (the No-Intro DAT in clrmamepro format, kept up to date there);
 `nes-dat.sh import <file.dat>` uses one you downloaded yourself, e.g. from
 [DAT-o-MATIC](https://datomatic.no-intro.org). It's kept in
-`~/.local/share/curator/nes/` with an index built from it, never in
+`~/.local/share/curator/nintendo-nes/` with an index built from it, never in
 Curator's folder.
 
 The list has each dump twice: with its 16-byte iNES header (`.nes`, the
@@ -38,7 +38,7 @@ first, then by its data without the header:
 | `nes-check.sh` | Everything about a ROM: archive, format (iNES, NES 2.0, UNIF, FDS), mapper and submapper (with the board family for common ones), PRG/CHR sizes, mirroring, battery, TV system, trainer, header junk (e.g. "DiskDude!"), size vs header, CRC32/MD5/SHA-1 with and without the header, and the No-Intro game, region and file name. |
 | `nes-rename.sh` | Renames files to their No-Intro names (`-n` for a dry run). An archive keeps its extension (`Game (USA).zip`); the ROM inside isn't renamed, since rewriting the archive would change its checksums (e.g. TorrentZip). Unknown dumps, archives holding several ROMs, and names already taken are skipped; a verified copy gets the name before other copies; nothing is overwritten. |
 | `nes-dat.sh` | The No-Intro list: `update`, `status`, `import <file>`. |
-| `tui.sh` | The menu: Setup (games folder, No-Intro list, logs), Browse (games by title; check and rename each), Verify (report for the whole folder), Rename (preview, then rename). Logs are saved in `tools/nes/logs/`. |
+| `tui.sh` | The menu: Setup (games folder, No-Intro list, logs), Browse (games by title; check and rename each), Verify (report for the whole folder), Rename (preview, then rename). Logs are saved in `tools/nintendo-nes/logs/`. |
 
 ## In Curator and ES-DE
 

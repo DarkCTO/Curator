@@ -10,7 +10,7 @@
 #   import   use a DAT you downloaded yourself (e.g. from datomatic.no-intro.org,
 #            clrmamepro format)
 #
-# It's kept in ${XDG_DATA_HOME:-~/.local/share}/curator/nes/ (nes.dat and
+# It's kept in ${XDG_DATA_HOME:-~/.local/share}/curator/nintendo-nes/ (nes.dat and
 # an index built from it), never in Curator's folder.
 set -uo pipefail
 NES_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"

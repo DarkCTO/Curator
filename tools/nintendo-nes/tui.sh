@@ -1,0 +1,253 @@
+#!/usr/bin/env bash
+# curator-tool-name: NES
+# curator-tool-desc: Nintendo Entertainment System: verify games against No-Intro, check headers, rename
+# curator-tool-games: yes
+# curator-esde-system: nes
+#
+# tui.sh - menu for the NES tool.
+#
+#   Setup    games folder, the No-Intro list (download, import, status), logs
+#   Browse   your games by title (nes-scan.sh): pick one for its files,
+#            check them (header, mapper, checksums, No-Intro match) and
+#            rename them to their No-Intro names
+#   Verify   the whole games folder against the No-Intro list (a report)
+#   Rename   rename every verified game to its No-Intro name (preview first)
+#
+# Curator's Games screen calls it non-interactively too (see Curator's
+# README, "Games"):
+#   tui.sh --scan <dir>...                         nes-scan.sh --curator
+#   tui.sh --game <id> <name> <summary> <file>...  the menu for one game;
+#                                                  exits 10 if files changed
+#   tui.sh --games-dir                             prints the games folder
+# "curator-esde-system: nes" tells the ES-DE tool this tool's games are
+# ES-DE's nes system.
+#
+# Settings: ${XDG_CONFIG_HOME:-~/.config}/curator/nintendo-nes.conf (nes.conf
+# before the tool was renamed: still read). Logs: tools/nintendo-nes/logs/.
+set -uo pipefail
+
+NES_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+source "$NES_DIR/lib/tui.sh"
+source "$NES_DIR/lib/nes.sh"
+
+if [ -n "${CURATOR_ROOT:-}" ]; then
+    STANDALONE=0; TUI_BACKTITLE="Curator > Tools > NES"
+else
+    STANDALONE=1; TUI_BACKTITLE="NES"
+fi
+SCAN_SH="$NES_DIR/nes-scan.sh"
+CHECK_SH="$NES_DIR/nes-check.sh"
+RENAME_SH="$NES_DIR/nes-rename.sh"
+DAT_SH="$NES_DIR/nes-dat.sh"
+LOG_DIR="$NES_DIR/logs"
+CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/curator"
+CONF="$CONF_DIR/nintendo-nes.conf"
+GAMES_DIR=""
+LIB_CHANGED=0
+
+load_settings() {
+    [ -f "$CONF" ] || [ ! -f "$CONF_DIR/nes.conf" ] || cp "$CONF_DIR/nes.conf" "$CONF"
+    [ -f "$CONF" ] || return 0
+    local key value
+    while IFS='=' read -r key value; do
+        case "$key" in GAMES_DIR) GAMES_DIR="$value" ;; esac
+    done < "$CONF"
+}
+save_settings() { mkdir -p "$CONF_DIR"; printf 'GAMES_DIR=%s\n' "$GAMES_DIR" > "$CONF"; }
+# system_subdir <folder> <system> - the system's own folder inside a main
+# ROM folder: a subfolder named after its ES-DE system (<name> in ES-DE's
+# es_systems.xml), any case, directly inside or one level down (ROMS/nes,
+# ROMS/Nintendo/nes); the folder itself when it's named so. Fails if none.
+system_subdir() {
+    local root="${1%/}" sys="$2" d depth
+    [ -d "$root" ] || return 1
+    [ "$(basename "$root" | tr 'A-Z' 'a-z')" = "$sys" ] && { printf '%s' "$root"; return 0; }
+    for depth in 1 2; do
+        d="$(find -L "$root" -mindepth "$depth" -maxdepth "$depth" -type d -iname "$sys" ! -path '*/.*' -print 2>/dev/null | LC_ALL=C sort | head -n1)"
+        [ -n "$d" ] && { printf '%s' "$d"; return 0; }
+    done
+    return 1
+}
+
+# games_dir - the games folder (this tool's, else Curator's), narrowed to
+# its nes subfolder when it's a main ROM folder holding one
+games_dir() {
+    local d="" sub
+    if [ -n "$GAMES_DIR" ]; then d="$GAMES_DIR"; elif [ -n "${CURATOR_GAMES_DIR:-}" ]; then d="$CURATOR_GAMES_DIR"; fi
+    d="${d/#\~/$HOME}"
+    [ -n "$d" ] || return 0
+    if sub="$(system_subdir "$d" nes)"; then printf '%s' "$sub"; else printf '%s' "$d"; fi
+}
+dat_label() {
+    if nes_dat_ready 2>/dev/null; then echo "No-Intro list $(nes_dat_version)"; else echo "no No-Intro list yet (Setup)"; fi
+}
+
+# ---------------------------------------------------------------- jobs
+
+log_summary() { grep -v '^\s*$' "$1" | tail -n 4; }
+run_job() {   # run_job <title> <log name> <command...>
+    local title="$1" name="$2" log rc
+    shift 2
+    mkdir -p "$LOG_DIR"
+    log="$LOG_DIR/$name-$(date +%Y%m%d-%H%M%S).log"
+    clear
+    printf '%s > %s\nLog: %s\n\n' "$TUI_BACKTITLE" "$title" "$log"
+    "$@" 2>&1 | tee "$log"
+    rc=${PIPESTATUS[0]}
+    tui_pause "Finished (exit status $rc). Press Enter for the summary..."
+    tui_yesno "$title result" "$(log_summary "$log")
+
+Log: $(tui_tilde "$log")" "View log" "Close" && tui_textfile "$(basename "$log")" "$log"
+    return "$rc"
+}
+show_preview() {   # show_preview <title> <command...>
+    local title="$1" tmp; shift
+    tmp="$(mktemp)"
+    tui_info "$title
+
+Working it out - nothing is changed..."
+    "$@" > "$tmp" 2>&1
+    [ -s "$tmp" ] || echo "(no output)" > "$tmp"
+    tui_textfile "$title" "$tmp"
+    rm -f "$tmp"
+}
+logs_menu() {
+    local f choice
+    local -a items=()
+    while IFS= read -r f; do
+        [ -f "$f" ] && items+=("$(basename "$f")" "$(log_summary "$f" | tail -n1 | cut -c1-70)")
+    done < <(ls -1t "$LOG_DIR"/*.log 2>/dev/null | head -n 40)
+    [ "${#items[@]}" -gt 0 ] || { tui_msg "Logs" "No logs yet. Each run saves one to $(tui_tilde "$LOG_DIR")."; return; }
+    while true; do
+        choice="$(tui_menu "Logs" "Newest first:" "${items[@]}")" || return
+        tui_textfile "$choice" "$LOG_DIR/$choice"
+    done
+}
+need_games_dir() {
+    local g; g="$(games_dir)"
+    if [ -z "$g" ] || [ ! -d "$g" ]; then
+        tui_msg "NES" "Choose your games folder first (Setup)."; return 1
+    fi
+}
+
+# ---------------------------------------------------------------- one game
+
+game_menu() {   # game_menu <id> <name> <summary> <file>...
+    local id="$1" name="$2" summary="$3" choice f
+    shift 3
+    local -a files=("$@") items=()
+    while true; do
+        items=("check" "Check: header, mapper, checksums, No-Intro match" "rename" "Rename to the No-Intro name")
+        for f in "${files[@]}"; do items+=("$f" "  $(basename "$f")"); done
+        choice="$(tui_menu "$name" "$summary
+$(dat_label)" "${items[@]}")" || return 0
+        case "$choice" in
+            check)  show_preview "$name: check" "$CHECK_SH" "${files[@]}" ;;
+            rename)
+                nes_dat_ready 2>/dev/null || { tui_msg "Rename" "Get the No-Intro list first (Setup)."; continue; }
+                show_preview "$name: rename preview" "$RENAME_SH" -n "${files[@]}"
+                tui_yesno "Rename" "Rename as previewed?" "Rename" "Cancel" || continue
+                run_job "Rename" rename "$RENAME_SH" "${files[@]}"
+                LIB_CHANGED=1; return 0 ;;
+            *) show_preview "$(basename "$choice")" "$CHECK_SH" "$choice" ;;
+        esac
+    done
+}
+
+# ---------------------------------------------------------------- screens
+
+browse_screen() {
+    local g tmp choice i
+    need_games_dir || return
+    g="$(games_dir)"
+    while true; do
+        tui_info "Reading the NES games in $(tui_tilde "$g")..."
+        tmp="$(mktemp)"
+        "$SCAN_SH" --curator "$g" > "$tmp" 2>/dev/null
+        local -a ids=() names=() sums=() items=()
+        declare -A FILES=()
+        while IFS=$'\t' read -r kind a b c; do
+            case "$kind" in
+                GROUP) ids+=("$a"); names+=("$b"); sums+=("$c") ;;
+                FILE)  FILES[$a]+="$b"$'\n' ;;
+            esac
+        done < "$tmp"
+        rm -f "$tmp"
+        [ "${#ids[@]}" -gt 0 ] || { tui_msg "Browse" "No NES games found in $(tui_tilde "$g")."; return; }
+        for i in "${!ids[@]}"; do items+=("$((i + 1))" "$(printf '%s  [%s]' "${names[i]}" "${sums[i]}")"); done
+        choice="$(tui_menu "Browse: ${#ids[@]} game(s)" "$(tui_tilde "$g") - $(dat_label)" "${items[@]}")" || return
+        i=$((choice - 1))
+        local -a gf=()
+        mapfile -t gf < <(printf '%s' "${FILES[${ids[i]}]}")
+        game_menu "${ids[i]}" "${names[i]}" "${sums[i]}" "${gf[@]}"
+        unset FILES
+    done
+}
+
+setup_screen() {
+    local choice d f
+    while true; do
+        choice="$(tui_menu "Setup" "Settings: $(tui_tilde "$CONF")
+The No-Intro list is kept in $(tui_tilde "$NES_DATA")" \
+            "folder" "Games folder: $(if [ -n "$GAMES_DIR" ]; then tui_tilde "$GAMES_DIR"; elif [ -n "$(games_dir)" ]; then echo "$(tui_tilde "$(games_dir)") (Curator's)"; else echo "not set"; fi)" \
+            "dat"    "No-Intro list: $(dat_label | sed 's/^No-Intro list //') - download the newest" \
+            "import" "Use a No-Intro DAT you downloaded (clrmamepro format)" \
+            "logs"   "Logs of past runs")" || return
+        case "$choice" in
+            folder) d="$(tui_pick_dir "Your games folder" "${GAMES_DIR:-$(games_dir)}")" && { GAMES_DIR="$d"; save_settings; } ;;
+            dat)    run_job "No-Intro list" dat "$DAT_SH" update ;;
+            import) f="$(tui_pick_file "The No-Intro NES DAT" "$HOME/Downloads/")" && run_job "No-Intro list" dat "$DAT_SH" import "$f" ;;
+            logs)   logs_menu ;;
+        esac
+    done
+}
+
+main() {
+    load_settings
+    local choice quit="Back"
+    [ "$STANDALONE" -eq 1 ] && quit="Quit"
+    while true; do
+        choice="$(TUI_CANCEL_LABEL="$quit" tui_menu "NES" "Nintendo Entertainment System games: verified against the No-Intro list, headers checked, named properly.
+Games folder: $(if [ -n "$(games_dir)" ]; then tui_tilde "$(games_dir)"; else echo "not set yet (Setup)"; fi) - $(dat_label)" \
+            "Setup"  "Games folder, No-Intro list, logs" \
+            "Browse" "Your games by title: check, rename" \
+            "Verify" "Verify every game against the No-Intro list (a report)" \
+            "Rename" "Rename every known game to its No-Intro name")" || break
+        case "$choice" in
+            Setup)  setup_screen ;;
+            Browse) browse_screen ;;
+            Verify)
+                need_games_dir || continue
+                nes_dat_ready 2>/dev/null || { tui_msg "Verify" "Get the No-Intro list first (Setup)."; continue; }
+                run_job "Verify" verify "$SCAN_SH" "$(games_dir)" ;;
+            Rename)
+                need_games_dir || continue
+                nes_dat_ready 2>/dev/null || { tui_msg "Rename" "Get the No-Intro list first (Setup)."; continue; }
+                show_preview "Rename preview" "$RENAME_SH" -n "$(games_dir)"
+                tui_yesno "Rename" "Rename the games in $(tui_tilde "$(games_dir)") as previewed? Nothing is overwritten." "Rename" "Cancel" || continue
+                run_job "Rename" rename "$RENAME_SH" "$(games_dir)" ;;
+        esac
+    done
+    [ "$STANDALONE" -eq 1 ] && clear
+    return 0
+}
+
+case "${1:-}" in
+    --scan)
+        shift
+        # a main ROM folder: just its nes subfolder, if it has one
+        dirs=(); for a in "$@"; do if sub="$(system_subdir "$a" nes)"; then dirs+=("$sub"); else dirs+=("$a"); fi; done
+        exec "$SCAN_SH" --curator "${dirs[@]}" ;;
+    --games-dir) load_settings; games_dir; echo; exit 0 ;;
+    --game)
+        shift
+        [ $# -ge 4 ] || { echo "usage: tui.sh --game <id> <name> <summary> <file>..." >&2; exit 1; }
+        tui_require; load_settings
+        [ "$STANDALONE" -eq 0 ] && TUI_BACKTITLE="Curator > Games"
+        game_menu "$@"
+        [ "$STANDALONE" -eq 1 ] && clear
+        [ "$LIB_CHANGED" -eq 1 ] && exit 10
+        exit 0 ;;
+esac
+tui_require
+main

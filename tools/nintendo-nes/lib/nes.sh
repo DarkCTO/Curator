@@ -11,7 +11,11 @@
 # matched by its whole file first, then without its header (a dump whose
 # header is wrong or missing still matches that way).
 
-NES_DATA="${NES_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/curator/nes}"
+NES_DATA="${NES_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/curator/nintendo-nes}"
+# (the tool was called "nes" before: its list moves to the new folder)
+if [ -z "${NES_DATA_DIR:-}" ] && [ ! -e "$NES_DATA" ] && [ -d "${XDG_DATA_HOME:-$HOME/.local/share}/curator/nes" ]; then
+    mv "${XDG_DATA_HOME:-$HOME/.local/share}/curator/nes" "$NES_DATA" 2>/dev/null
+fi
 NES_DAT="$NES_DATA/nes.dat"
 NES_INDEX="$NES_DATA/nes-index.tsv"
 NES_DAT_URL="${NES_DAT_URL:-https://raw.githubusercontent.com/libretro/libretro-database/master/metadat/no-intro/Nintendo%20-%20Nintendo%20Entertainment%20System.dat}"

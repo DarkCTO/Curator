@@ -142,6 +142,9 @@ CURATOR_GAMES_DIR="$M" bash "$T/tui.sh" --games-dir > "$W/t"
 check "--games-dir: a main ROM folder narrows to its nes subfolder" [ "$(cat "$W/t")" = "$M/Nes" ]
 bash "$T/tui.sh" --scan "$M" > "$W/t" 2>&1
 check "--scan of a main ROM folder: only its nes subfolder" grep -q "	$M/Nes/" "$W/t" && not grep -q "$M/snes" "$W/t"
+mkdir -p "$W/xdg/curator/nes"; printf 'x' > "$W/xdg/curator/nes/nes.dat"
+( unset NES_DATA_DIR; export XDG_DATA_HOME="$W/xdg"; source "$T/lib/nes.sh" )
+check "the list moves from the old tool name's folder (nes) to nintendo-nes" [ -f "$W/xdg/curator/nintendo-nes/nes.dat" ] && [ ! -e "$W/xdg/curator/nes" ]
 echo
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
