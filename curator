@@ -17,6 +17,9 @@
 # A tool that converts a game preservation collection (eXoWin3x...) into
 # Curator's layout is listed under Converters:
 #   # curator-tool-converter: yes
+# A tool that can start games (ES-DE...) lets Games offer Play:
+#   # curator-tool-player: yes
+# (its tui.sh must handle --play, see the README's "Games").
 set -uo pipefail
 
 CURATOR_ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
@@ -155,6 +158,85 @@ games_set_dir() {
     export_settings
 }
 
+# game_system <i> - the ES-DE system of game i: its tool's
+# "curator-esde-system", or for a tool covering many systems
+# ("curator-esde-generic: yes") the start of the game's id (<system>/...)
+game_system() {
+    local tui="$CURATOR_ROOT/tools/${G_TOOL[$1]}/tui.sh" s
+    s="$(sed -n 's/^# curator-esde-system: *//p' "$tui" | head -n1)"
+    if [ -z "$s" ] && grep -q '^# curator-esde-generic: *yes' "$tui"; then s="${G_ID[$1]%%/*}"; fi
+    printf '%s' "$s"
+}
+
+# player_tool - the tui.sh of the first tool that plays games
+player_tool() {
+    local tui
+    for tui in "$CURATOR_ROOT"/tools/*/tui.sh; do
+        grep -q '^# curator-tool-player: *yes' "$tui" 2>/dev/null && { printf '%s' "$tui"; return 0; }
+    done
+    return 1
+}
+
+# play_game <i> [<emulator>] - starts game i (the player tool's --play)
+play_game() {
+    local i="$1" sys player rc
+    local -a files=() emu=()
+    [ -n "${2:-}" ] && emu=(--emulator "$2")
+    sys="$(game_system "$i")"; player="$(player_tool)" || return 1
+    mapfile -t files <<< "${G_FILES[i]}"
+    clear
+    printf 'Curator > Games > %s\n\n' "${G_NAME[i]}"
+    bash "$player" --play "${emu[@]}" "$sys" --tool "$CURATOR_ROOT/tools/${G_TOOL[i]}/tui.sh" "${files[@]}"
+    rc=$?
+    [ "$rc" -eq 0 ] || tui_pause "Press Enter to go back..."
+}
+
+# game_screen <i> - Play (when a tool can start it) or the game tool's menu
+game_screen() {
+    local i="$1" sys player list used ready choice rc n label state note
+    local -a files=()
+    mapfile -t files <<< "${G_FILES[i]}"
+    sys="$(game_system "$i")"; player="$(player_tool)" || player=""
+    if [ -z "$sys" ] || [ -z "$player" ]; then
+        TUI_BACKTITLE="Curator > Games" bash "$CURATOR_ROOT/tools/${G_TOOL[i]}/tui.sh" --game \
+            "${G_ID[i]}" "${G_NAME[i]}" "${G_SUM[i]}" "${files[@]}"
+        [ "$?" -eq 10 ] && games_scan   # the tool moved or made files
+        return
+    fi
+    while true; do
+        TUI_BACKTITLE="Curator > Games"
+        list="$(bash "$player" --play --list "$sys" 2>/dev/null)"
+        used="$(awk -F'\t' '$4 ~ /^\*/ { print $2; exit }' <<< "$list")"
+        ready="$(awk -F'\t' '$3 == "ready"' <<< "$list" | wc -l)"
+        local -a items=()
+        if [ -n "$used" ]; then items+=("play" "Play with $used")
+        else items+=("play" "Play: no emulator for it yet (set one up in Frontends > ES-DE > Emulators)"); fi
+        [ "$ready" -gt 1 ] && items+=("other" "Play with another emulator")
+        items+=("tool" "${G_TNAME[i]}: files, check and more")
+        choice="$(tui_menu "${G_NAME[i]}" "${G_SUM[i]}" "${items[@]}")" || return
+        case "$choice" in
+            play)
+                if [ -z "$used" ]; then
+                    tui_msg "${G_NAME[i]}" "No emulator that ES-DE uses for $sys is installed yet.
+
+Curator > Frontends > ES-DE > Emulators sets up its default one."
+                else play_game "$i"; fi ;;
+            other)
+                local -a emus=()
+                while IFS=$'\t' read -r n label state note; do
+                    [ "$state" = ready ] && emus+=("$n" "$label${note:+  ($(sed 's/^\*//' <<< "$note"))}")
+                done <<< "$list"
+                n="$(tui_menu "${G_NAME[i]}: play with" "The emulators ES-DE can use for $sys that are installed:" "${emus[@]}")" || continue
+                play_game "$i" "$n" ;;
+            tool)
+                TUI_BACKTITLE="Curator > Games" bash "$CURATOR_ROOT/tools/${G_TOOL[i]}/tui.sh" --game \
+                    "${G_ID[i]}" "${G_NAME[i]}" "${G_SUM[i]}" "${files[@]}"
+                rc=$?
+                [ "$rc" -eq 10 ] && { games_scan; return; } ;;   # the tool moved or made files
+        esac
+    done
+}
+
 games_menu() {
     local choice i rc
     if [ -z "$(discover_game_tools)" ]; then
@@ -170,19 +252,12 @@ games_menu() {
             items+=("$((i + 1))" "[${G_TNAME[i]}] ${G_NAME[i]}  ($(sed 's/, [0-9]* files\{0,1\}$//' <<< "${G_SUM[i]}"))")
         done
         [ "${#G_ERRORS[@]}" -eq 0 ] || items+=("problems" "${#G_ERRORS[@]} file(s) couldn't be read")
-        choice="$(tui_menu "Games" "${#G_ID[@]} game(s) in your library, from every tool. Pick one for its files and what you can do with them." "${items[@]}")" || return
+        choice="$(tui_menu "Games" "${#G_ID[@]} game(s) in your library, from every tool. Pick one to play it, or for its files and what you can do with them." "${items[@]}")" || return
         case "$choice" in
             folder)   games_set_dir && games_scan ;;
             rescan)   games_scan ;;
             problems) tui_msg "Unreadable files" "$(printf '%s\n' "${G_ERRORS[@]}")" ;;
-            *)
-                i=$(( choice - 1 ))
-                local -a files=()
-                mapfile -t files <<< "${G_FILES[i]}"
-                TUI_BACKTITLE="Curator > Games" bash "$CURATOR_ROOT/tools/${G_TOOL[i]}/tui.sh" --game \
-                    "${G_ID[i]}" "${G_NAME[i]}" "${G_SUM[i]}" "${files[@]}"
-                rc=$?
-                [ "$rc" -eq 10 ] && games_scan ;;   # the tool moved or made files
+            *) game_screen $(( choice - 1 )) ;;
         esac
     done
 }

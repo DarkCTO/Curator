@@ -15,6 +15,7 @@ systems from Curator's game tools (see "Systems" below).
 | --- | --- |
 | `esde-install.sh` | Downloads the latest ES-DE AppImage (from ES-DE's own `latest_release.json`, MD5-checked) into `~/Applications`, leaving an up-to-date copy alone. `--emulator <AppImage>` links an emulator there (or `--move`s it) so ES-DE's emulator search finds it, e.g. `Eden*.AppImage` for the Switch. |
 | `esde-roms.sh` | Gives ES-DE one entry per game (the menu finds each system's folder in your main ROM folder by its ES-DE name, e.g. `ROMS/switch`, `ROMS/nes`, unless you pick one): `esde-roms.sh switch=~/Games/Switch` fills `~/ROMs/switch` with a launcher per game (merge mode) or a link to each base game (`-m base`), and saves the ROM folder as ES-DE's `ROMDirectory` setting. Your games folder isn't changed. See "One entry per game" below. A system no Curator tool handles yet (e.g. `psx=~/ROMS/psx`, found by the Other systems tool) gets its folder linked as it is instead (`~/ROMs/psx -> ~/ROMS/psx`). `-u <system>` removes the entries or the link. |
+| `esde-play.sh` | Plays a game the way ES-DE would start it, without ES-DE running (Curator's Games > Play): ES-DE's command for the system, the emulator picked in ES-DE or its default, found by ES-DE's find rules. See "Playing a game without ES-DE". |
 | `esde-launch.sh` | What a launcher runs: gets the game's playable file from its Curator tool (merging it on first start) and starts the emulator. `--prepare` only makes the playable file. |
 | `esde-emulators.sh` | Sets up each system's default emulator, as ES-DE's own system list says (e.g. Eden for the Switch): `setup switch=~/Games/Switch` downloads the latest release from the emulator's site if you don't have it, checks it, and copies the files it needs (the Switch keys); RetroArch comes as its AppImage from libretro's buildbot (or the system's package manager), and its cores from the buildbot (CRC32-checked); other emulators as their AppImage from the project's release page when there is one, else the distribution's package, else their Flatpak. `--emulator RYUJINX` sets up an alternative instead; `status` shows what's installed; `update` updates the emulators it downloaded. See "Emulators" below. |
 | `esde-scrape.sh` | Scrapes ScreenScraper for each game in a system's ES-DE folder: description, rating, date, developer, publisher, genre and players into the gamelist, box art, screenshots, logos and more into `downloaded_media`. Matches Curator entries by name and plain files by their hashes; keeps to your account's limits; caches what it found. `account` checks the login. See "Scraping" below. |
@@ -240,6 +241,37 @@ since ES-DE rewrites gamelists when it exits.
 Compressed `.nsz`/`.xcz` files can't be merged and ES-DE doesn't list them;
 decompress them with the Switch tool to include them.
 
+## Playing a game without ES-DE
+
+`esde-play.sh <system> <file>...` starts a game the way ES-DE would.
+Curator's Games screen uses it for Play, through `tui.sh --play`, which
+adds this tool's ES-DE data and app folder settings. The command comes
+from the installed ES-DE's own `es_systems.xml` (your `custom_systems/`
+entry wins, as in ES-DE). It runs the emulator you picked for the system
+in ES-DE (Other settings > Alternative emulators), else ES-DE's default.
+When that one isn't installed, it runs the first of the system's other
+commands whose emulator and RetroArch core are there, and says so.
+Emulators and cores are found with ES-DE's find rules, and ES-DE's
+variables (`%ROM%`, `%CORE_RETROARCH%`, `%STARTDIR%`, `%INJECT%`,
+`%BASENAME%`, `%GAMEDIR%`, `%ROMPATH%`, ...) are filled in the same way.
+Commands that need Wine or Proton aren't run.
+
+```
+./esde-play.sh --list psx                       the system's emulators: ready or missing, and which is used
+./esde-play.sh psx "ROMS/psx/Game (USA).cue"    play
+./esde-play.sh --emulator 2 nes game.zip        another emulator (number or label, as --list shows)
+./esde-play.sh -n snes game.zip                 print the command, start nothing
+./esde-play.sh --tool ../nintendo-switch/tui.sh switch base.nsp update.nsp dlc.nsp
+```
+
+Given several files, it plays the one ES-DE would list for the game: a
+`.m3u`, else a `.cue`/`.gdi`/`.ccd`/`.chd`, else the first one the system
+accepts. With `--tool`, a game tool that makes playable files (the
+Switch: base game, update and DLC merged once and cached in the merged
+games cache) is asked for one first (`esde-launch.sh --prepare`). The
+emulator runs in the foreground, and its output goes to
+`logs/play-<date>.log`.
+
 ## Systems
 
 A Curator game tool tells this tool which ES-DE system its games are by a
@@ -330,4 +362,5 @@ and the cache; scraped gamelist fields and your login stay.
 `tests/esde_test.sh` runs offline against synthetic data: a fake release
 file and AppImages, a temporary ROM folder and ES-DE folder, saved scans,
 and an install-then-uninstall round trip. It keeps its manifest in a
-temporary config folder, never in `~/.config`.
+temporary config folder, never in `~/.config`. `tests/play_test.sh` tests
+`esde-play.sh` with a fake system list, fake emulators and a fake game tool.

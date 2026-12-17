@@ -88,53 +88,9 @@ TMPD="$(mktemp -d)"; trap 'rm -rf "$TMPD"' EXIT
 say() { if [ "$DRY" -eq 1 ]; then echo "  would: $*"; else echo "  $*"; fi; }
 
 # ---------------------------------------------------------------- ES-DE's own files
+# system_info, find_emulator, core_dirs, find_core: lib/esde.sh
 
-# system_info <system> - "EXT<TAB><extensions>" and one
-# "CMD<TAB><label><TAB><emulator name or -><TAB><RetroArch core file or ->"
-# per command, default first.
-# A system of your own in custom_systems/es_systems.xml wins, like in ES-DE.
-system_info() {
-    local file="$RES/es_systems.xml" custom="$HOME_DIR/custom_systems/es_systems.xml"
-    [ "$(esde_override_state "$custom" "$1")" = other ] && file="$custom"
-    awk -v sys="$1" '
-        /<system>/ { ins = 1; name = ""; n = 0; ext = "" }
-        ins && match($0, /<name>[^<]*<\/name>/) { name = substr($0, RSTART + 6, RLENGTH - 13) }
-        ins && match($0, /<extension>[^<]*<\/extension>/) { ext = substr($0, RSTART + 11, RLENGTH - 23) }
-        ins && /<command/ {
-            l = ""; if (match($0, /label="[^"]*"/)) l = substr($0, RSTART + 7, RLENGTH - 8)
-            e = "-"; if (match($0, /%EMULATOR_[A-Za-z0-9_-]+%/)) e = substr($0, RSTART + 10, RLENGTH - 11)
-            if (e == "OS-SHELL") e = "-"
-            c = "-"; if (match($0, /%CORE_RETROARCH%\/[^ "<]+/)) c = substr($0, RSTART + 17, RLENGTH - 17)
-            n++; lab[n] = l; emu[n] = e; core[n] = c }
-        /<\/system>/ { if (name == sys && !done) { print "EXT\t" ext; for (i = 1; i <= n; i++) print "CMD\t" lab[i] "\t" emu[i] "\t" core[i]; done = 1 } ins = 0 }
-    ' "$file"
-}
 
-# find_emulator <NAME> - where ES-DE would find the emulator (its find
-# rules: your custom_systems/es_find_rules.xml first, then ES-DE's).
-find_emulator() {
-    local type entry f
-    local -a hits
-    while IFS=$'\t' read -r type entry; do
-        entry="$(xml_unescape "$entry")"
-        case "$entry" in *%*) continue ;; esac
-        case "$type" in
-            systempath) command -v "$entry" 2>/dev/null && return 0 ;;
-            staticpath)
-                entry="${entry/#\~/$HOME}"
-                shopt -s nullglob; hits=($entry); shopt -u nullglob
-                for f in "${hits[@]}"; do [ -f "$f" ] && { printf '%s\n' "$f"; return 0; }; done ;;
-        esac
-    done < <(for f in "$HOME_DIR/custom_systems/es_find_rules.xml" "$RES/es_find_rules.xml"; do
-                 [ -f "$f" ] || continue
-                 awk -v n="$1" '
-                     match($0, /<emulator name="[^"]*"/) { cur = substr($0, RSTART + 16, RLENGTH - 17) }
-                     cur == n && match($0, /<rule type="[^"]*"/) { t = substr($0, RSTART + 12, RLENGTH - 13) }
-                     cur == n && match($0, /<entry>[^<]*<\/entry>/) { print t "\t" substr($0, RSTART + 7, RLENGTH - 15) }
-                     /<\/emulator>/ { cur = "" }' "$f"
-             done)
-    return 1
-}
 
 # static_dirs <NAME> - the folders ES-DE's find rules look in for it.
 static_dirs() {
@@ -574,19 +530,6 @@ pkg_install() {
     return 0
 }
 
-# core_dirs - where ES-DE looks for RetroArch cores (its find rules)
-core_dirs() {
-    local f
-    for f in "$HOME_DIR/custom_systems/es_find_rules.xml" "$RES/es_find_rules.xml"; do
-        [ -f "$f" ] || continue
-        awk '/<core name="RETROARCH">/ { c = 1 } c && match($0, /<entry>[^<]*<\/entry>/) { print substr($0, RSTART + 7, RLENGTH - 15) } /<\/core>/ { c = 0 }' "$f"
-    done | while IFS= read -r d; do d="$(xml_unescape "$d")"; printf '%s\n' "${d/#\~/$HOME}"; done
-}
-find_core() {   # find_core <file> - the core's path, if ES-DE would find it
-    local d
-    while IFS= read -r d; do [ -f "$d/$1" ] && { printf '%s\n' "$d/$1"; return 0; }; done < <(core_dirs)
-    return 1
-}
 # core_package <file> - the distribution's package for a core, if any
 core_package() {
     local n="${1%_libretro.so}" p

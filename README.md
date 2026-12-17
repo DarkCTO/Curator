@@ -33,10 +33,19 @@ them as their default folders; each tool can still be pointed elsewhere in
 its own Setup.
 
 **Games** uses the games folder (it asks for one if it isn't set), runs every tool's scan over it and its
-subfolders, and lists every game it found, by title. Each system's games are expected in a subfolder named after its ES-DE system (the `<name>` in ES-DE's `es_systems.xml`, any case, e.g. `ROMS/switch`, `ROMS/nes`, `ROMS/psx`): each tool scans just its own subfolder, ES-DE gets each one as that system, and systems without a Curator tool of their own are found that way too (Other systems). Pick a game to get
-its files and the operations its tool offers for the whole game (for
-Switch: check, merge, group, ungroup); pick a file for the per-file ones
-(check, components such as each NCA, compress, decrypt, split...).
+subfolders, and lists every game it found, by title. Each system's games are expected in a subfolder named after its ES-DE system (the `<name>` in ES-DE's `es_systems.xml`, any case, e.g. `ROMS/switch`, `ROMS/nes`, `ROMS/psx`): each tool scans just its own subfolder, ES-DE gets each one as that system, and systems without a Curator tool of their own are found that way too (Other systems). Pick a game to
+**play** it, or to get its files and the operations its tool offers for
+the whole game (for Switch: check, merge, group, ungroup); pick a file for
+the per-file ones (check, components such as each NCA, compress, decrypt,
+split...).
+
+Play starts the game the way ES-DE would, without ES-DE running. It uses
+the emulator you picked for that system in ES-DE, else ES-DE's default
+one (when that isn't installed, the first other one that is, and it says
+so). "Play with another emulator" lists the others that are installed.
+Switch games get their base game, update and DLC merged on first play and
+cached, the same way the ES-DE entries do. If no emulator for the system is
+installed yet, Frontends > ES-DE > Emulators sets one up.
 
 The terminal UI is plain bash and needs `whiptail` (Arch: `libnewt`).
 `fzf` is optional; when it's installed, the folder browser can search with it.
@@ -66,6 +75,12 @@ non-interactive calls:
 - `tui.sh --game <id> <name> <summary> <file>...`: the tool's own menu
   for that game. Exit status 10 means files were moved or created, and
   Curator scans again.
+
+A game's ES-DE system comes from its tool's `# curator-esde-system: <system>`
+header. A tool covering many systems says `# curator-esde-generic: yes`, and
+its game ids start with `<system>/`. Play needs a tool with
+`# curator-tool-player: yes` (the ES-DE tool), whose `tui.sh` handles
+`--play [--list] [--emulator <label|n>] [-n] <system> [--tool <tui.sh>] <file>...`.
 
 **Frontends**: emulator front ends set up from your library, starting with
 ES-DE (`tools/es-de`): it installs ES-DE, gives it one entry per game made

@@ -2,6 +2,7 @@
 # curator-tool-name: ES-DE
 # curator-tool-desc: Set up the ES-DE emulator front end: install, ROM folders, gamelists
 # curator-tool-frontend: yes
+# curator-tool-player: yes
 #
 # Terminal UI for the ES-DE tool. Works on its own (./tui.sh from this
 # folder) or from Curator (Curator > Frontends, or ./curator es-de).
@@ -30,6 +31,11 @@
 # The systems it knows come from Curator's game tools: a tool whose tui.sh
 # says "# curator-esde-system: <system>" provides that system's games
 # folder (tui.sh --games-dir) and scan (tui.sh --scan).
+#
+# "curator-tool-player: yes": Curator's Games screen plays games through it
+# (with this tool's settings: ES-DE data folder, app folder):
+#   tui.sh --play [--list] [--emulator <label>] [-n] <system> [--tool <tui.sh>] <file>...
+# runs esde-play.sh: the game started the way ES-DE would start it.
 #
 # Settings: ${XDG_CONFIG_HOME:-~/.config}/curator/es-de.conf.
 # Logs: tools/es-de/logs/.
@@ -966,4 +972,9 @@ ES-DE: $([ -n "$app" ] && tui_tilde "$app" || echo "not installed")   ROM folder
     return 0
 }
 
+if [ "${1:-}" = --play ]; then
+    shift; load_settings
+    hd=(); [ -n "$DATA_DIR" ] && hd=(-H "$DATA_DIR")
+    exec bash "$ESDE_TOOL_DIR/esde-play.sh" -d "$APP_DIR" "${hd[@]}" "$@"
+fi
 main
