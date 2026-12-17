@@ -190,6 +190,18 @@ suite() {
             bad "round trip with -K differs"; cat "$W/log"
         fi
 
+        # String table with zero slack (names fill it exactly: 37 + 27 = 64),
+        # the shape of a real DLC NSP that once failed the PFS0 writer.
+        mkdir -p "$R/exact"
+        head -c 100 /dev/urandom > "$W/exactfit_strtab_filler.bin"
+        rm -f "$R/exact/Exact.nsp"; pfs0_pack "$R/exact/Exact.nsp" "$A" "$W/exactfit_strtab_filler.bin"
+        if run -V -o "$R/exactz" "$R/exact/Exact.nsp" && run -D -o "$R/exactu" "$R/exactz/Exact.nsz" \
+            && cmp -s "$R/exact/Exact.nsp" "$R/exactu/Exact.nsp"; then
+            ok "string table with no slack round-trips"
+        else
+            bad "string table with no slack (log below)"; cat "$W/log"
+        fi
+
         # The zstd stream of A's NCZ must be exactly A's decrypted sections.
         ncz_pfs0_open "$NSZ"
         for line in "${NCZ_ENTRIES[@]}"; do

@@ -532,6 +532,6 @@ ncz_pfs0w_finish() {
         for (( i = 0; i < n; i++ )); do
             printf '%s' "${NCZW_NAMES[i]}" | xxd -p | tr -d '\n'; printf '00'
         done
-        [ "$strtab" -gt "$names_len" ] && printf "%0$(( (strtab - names_len) * 2 ))d" 0
+        if [ "$strtab" -gt "$names_len" ]; then printf "%0$(( (strtab - names_len) * 2 ))d" 0; fi
     } | tr -d '\n' | xxd -r -p | dd of="$NCZW_OUT" conv=notrunc status=none
 }
