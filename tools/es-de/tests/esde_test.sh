@@ -99,15 +99,29 @@ FILE	01000000000c0000	$G/lone-update.nsp	Update v65536
 EOF
 # a stand-in for the Switch tool: scan from the file above, "merge" = a file in the cache
 FT="$W/faketool/tui.sh"; mkdir -p "$W/faketool"
-cat > "$FT" <<EOF
+# (the title ID is 0100152000022000 for Kart's files, else made from the first
+# file's name; a "merge" is a sparse file of $FAKE_SIZE bytes)
+cat > "$FT" <<'EOF'
 #!/usr/bin/env bash
 # curator-tool-games: yes
 # curator-esde-system: switch
-case "\$1" in
-    --scan) cat "$W/rscan" ;;
-    --playable) c="\$2"; shift 2; if [ \$# -eq 1 ]; then echo "\$1"; else mkdir -p "\$c/0100152000022000"; : > "\$c/0100152000022000/merged.nsp"; echo "\$c/0100152000022000/merged.nsp"; fi ;;
+case "$1" in
+    --scan) cat "$RSCAN" ;;
+    --playable)
+        shift; dry=0; [ "$1" = -n ] && { dry=1; shift; }
+        c="$1"; shift
+        if [ $# -eq 1 ]; then [ $dry -eq 1 ] && printf 'ready\t%s\n' "$1" || echo "$1"; exit 0; fi
+        case "$1" in *Kart*) id=0100152000022000 ;; *) id="$(printf '%s' "$1" | md5sum | cut -c1-16)" ;; esac
+        m="$c/$id/merged.nsp"
+        if [ $dry -eq 1 ]; then
+            if [ -f "$m" ]; then printf 'ready\t%s\n' "$m"; else printf 'merge\t%s\t%s\n' "${FAKE_SIZE:-1000}" "$c/$id"; fi
+            exit 0
+        fi
+        [ -f "$m" ] || { mkdir -p "$c/$id"; truncate -s "${FAKE_SIZE:-1000}" "$m"; }
+        echo "$m" ;;
 esac
 EOF
+chmod +x "$FT"; export RSCAN="$W/rscan"
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > %q\n' "$W/emu-args" > "$W/fake-emu"; chmod +x "$W/fake-emu"
 before="$(cd "$G" && find . -printf '%p %s %T@\n' | sort)"
 rr() { "$T/esde-roms.sh" -H "$H" -r "$R" -c "$W/cache" --tool "$FT" "$@"; }
@@ -172,6 +186,90 @@ check "-u removes the entries and folder" [ ! -e "$R/switch" ]
 check "-u removes Curator's custom system, keeps yours" [ "$(esde_override_state "$C" switch)" = none ] && has "$C" "<name>snes</name>"
 "$T/esde-roms.sh" -H "$H" -r "$R" "bad name=$G" > "$W/o" 2>&1
 check "bad system name refused" [ $? -ne 0 ]
+
+echo "== esde-cache.sh"
+CR="$W/ccache"
+mkentry() {   # mkentry <id> <size> <age in days>
+    mkdir -p "$CR/switch/$1"; truncate -s "$2" "$CR/switch/$1/game-$1.nsp"
+    touch -d "$3 days ago" "$CR/switch/$1/.last-used"
+}
+reset_cache() {
+    rm -rf "$CR"
+    mkentry aaaaaaaaaaaaaaaa 3G 30; mkentry bbbbbbbbbbbbbbbb 3G 20; mkentry cccccccccccccccc 3G 10
+}
+ec() { "$T/esde-cache.sh" -c "$CR" "$@"; }
+reset_cache
+ec status --tsv > "$W/o"
+check "status: oldest first" [ "$(grep ENTRY "$W/o" | cut -f2 | tr '\n' ' ')" = "switch/aaaaaaaaaaaaaaaa switch/bbbbbbbbbbbbbbbb switch/cccccccccccccccc " ]
+check "status: total" [ "$(grep TOTAL "$W/o" | cut -f2)" -ge $((9 * 1024 * 1024 * 1024)) ]
+ec status > "$W/o"
+check "status: readable summary" has "$W/o" "3 merged game(s), 9.0GB in all; limit: none"
+ec --limit 8G -n fit $((4 * 1024 * 1024 * 1024)) > "$W/o"
+check "fit dry run: removes nothing" [ -d "$CR/switch/aaaaaaaaaaaaaaaa" ]
+check "fit dry run: says what it would remove" has "$W/o" "would remove: switch/aaaaaaaaaaaaaaaa"
+ec --limit 8G fit $((4 * 1024 * 1024 * 1024)) > "$W/o"
+check "fit: played longest ago removed first, until it fits" [ ! -e "$CR/switch/aaaaaaaaaaaaaaaa" ] && [ ! -e "$CR/switch/bbbbbbbbbbbbbbbb" ]
+check "fit: most recent kept" [ -d "$CR/switch/cccccccccccccccc" ]
+reset_cache
+ec --limit 10G fit 0 > "$W/o"
+check "fit: under the limit, nothing removed" [ "$(ec status --tsv | grep -c ENTRY)" -eq 3 ]
+ec --limit 5G fit 0 --keep "$CR/switch/aaaaaaaaaaaaaaaa" > "$W/o"
+check "fit: the game's own entry is kept even if oldest" [ -d "$CR/switch/aaaaaaaaaaaaaaaa" ]
+check "fit: others removed to get under a lowered limit" [ ! -e "$CR/switch/bbbbbbbbbbbbbbbb" ] && [ -d "$CR/switch/cccccccccccccccc" ]
+reset_cache
+ec --limit 2G fit $((3 * 1024 * 1024 * 1024)) > "$W/o"
+check "fit: merge bigger than the limit is reported" has "$W/o" "bigger than the limit"
+check "fit: and everything else was cleared for it" [ "$(ec status --tsv | grep -c ENTRY)" -eq 0 ]
+reset_cache
+ec fit $((100 * 1024 * 1024 * 1024)) > "$W/o"
+check "fit: no limit, nothing removed" [ "$(ec status --tsv | grep -c ENTRY)" -eq 3 ]
+ec --mode saving fit 1000 --keep "$CR/switch/cccccccccccccccc" > "$W/o"
+check "space-saving: every other merged game removed" [ "$(ec status --tsv | grep ENTRY | cut -f2)" = "switch/cccccccccccccccc" ]
+reset_cache
+( exec 8> "$CR/switch/aaaaaaaaaaaaaaaa/.lock"; flock 8; sleep 3 ) &
+sleep 0.5
+ec --mode saving fit 1000 > "$W/o"
+check "a game being merged is never removed" [ -d "$CR/switch/aaaaaaaaaaaaaaaa" ] && has "$W/o" "being merged right now"
+wait
+reset_cache
+ec clear switch/bbbbbbbbbbbbbbbb > "$W/o"
+check "clear one game" [ ! -e "$CR/switch/bbbbbbbbbbbbbbbb" ] && [ -d "$CR/switch/cccccccccccccccc" ]
+ec -n clear > "$W/o"
+check "clear dry run keeps everything" [ "$(ec status --tsv | grep -c ENTRY)" -eq 2 ]
+ec clear > "$W/o"
+check "clear all" [ "$(ec status --tsv | grep -c ENTRY)" -eq 0 ]
+ec --limit lots fit 0 > "$W/o" 2>&1
+check "bad limit refused" [ $? -ne 0 ]
+# through the launchers, with the settings from es-de.conf
+mkdir -p "$XDG_CONFIG_HOME/curator"
+printf 'CACHE_DIR=%s\nCACHE_MODE=saving\n' "$W/lcache" > "$XDG_CONFIG_HOME/curator/es-de.conf"
+cat > "$W/rscan" <<EOF
+GROUP	0100000000aa0000	Alpha [0100000000AA0000]	base v0, 2 files
+FILE	0100000000aa0000	$G/alpha.nsp	Base v0
+FILE	0100000000aa0000	$G/alpha-upd.nsp	Update v65536
+GROUP	0100000000bb0000	Beta [0100000000BB0000]	base v0, 2 files
+FILE	0100000000bb0000	$G/beta.nsp	Base v0
+FILE	0100000000bb0000	$G/beta-upd.nsp	Update v65536
+EOF
+"$T/esde-roms.sh" -H "$H" -r "$W/lroms" -c "$W/lcache" --tool "$FT" switch="$G" > /dev/null 2>&1
+ESDE_LAUNCH_EMULATOR="$W/fake-emu" bash "$W/lroms/switch/Alpha [0100000000AA0000].sh" > /dev/null 2>&1
+check "launch: merged game cached" [ "$("$T/esde-cache.sh" status --tsv | grep -c ENTRY)" -eq 1 ]
+check "launch: last played time recorded" [ -n "$(find "$W/lcache/switch" -name .last-used)" ]
+ESDE_LAUNCH_EMULATOR="$W/fake-emu" bash "$W/lroms/switch/Beta [0100000000BB0000].sh" > /dev/null 2>&1
+check "space-saving launch: the other game's merge cleared" [ "$("$T/esde-cache.sh" status --tsv | grep -c ENTRY)" -eq 1 ]
+check "space-saving launch: the new game is the one cached" [ "$(cat "$W/emu-args" | tail -n1)" = "$(find "$W/lcache/switch" -name merged.nsp)" ]
+check "cache actions logged" grep -q "cache: Space-saving mode" "$W/lcache/switch/launch.log"
+printf 'CACHE_DIR=%s\nCACHE_LIMIT=1500\n' "$W/lcache" > "$XDG_CONFIG_HOME/curator/es-de.conf"
+FAKE_SIZE=1000 ESDE_LAUNCH_EMULATOR="$W/fake-emu" bash "$W/lroms/switch/Alpha [0100000000AA0000].sh" > /dev/null 2>&1
+check "limit launch: the older merge removed to stay under the limit" [ "$("$T/esde-cache.sh" status --tsv | grep -c ENTRY)" -eq 1 ]
+rm -f "$XDG_CONFIG_HOME/curator/es-de.conf"
+"$T/esde-roms.sh" -H "$H" -r "$W/lroms" -u switch > /dev/null 2>&1
+cat > "$W/rscan" <<EOF
+GROUP	0100152000022000	Kart & Co [0100152000022000]	base v0, update v1, 1 DLC, 3 files
+FILE	0100152000022000	$G/Kart & Co [0100152000022000]/base.nsp	Base v0
+FILE	0100152000022000	$G/Kart & Co [0100152000022000]/upd.nsp	Update v1507328 (3.0.3)
+FILE	0100152000022000	$G/dlc.nsp	DLC 0100152000023001 v65536
+EOF
 
 echo "== esde-gamelist.sh (Curator entries)"
 grep -q solo "$W/rscan" || cat >> "$W/rscan" <<EOF

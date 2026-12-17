@@ -29,9 +29,10 @@
 #   tui.sh --game <id> <name> <summary> <file>...  the menu for one game;
 #                                                  exits 10 if files changed
 #   tui.sh --games-dir                             prints the games folder
-#   tui.sh --playable <cache dir> <file>...        prints one bootable file
+#   tui.sh --playable [-n] <cache dir> <file>...   prints one bootable file
 #                                                  for a game (switch-playable.sh:
-#                                                  merged and cached if needed)
+#                                                  merged and cached if needed;
+#                                                  -n: what that would need)
 # "curator-esde-system: switch" tells the ES-DE tool this tool's games are
 # ES-DE's switch system.
 #
@@ -1129,11 +1130,12 @@ case "${1:-}" in
         exit 0 ;;
     --playable)
         shift
-        [ $# -ge 2 ] || { echo "usage: tui.sh --playable <cache dir> <file>..." >&2; exit 1; }
+        dry=(); [ "${1:-}" = -n ] && { dry=(-n); shift; }
+        [ $# -ge 2 ] || { echo "usage: tui.sh --playable [-n] <cache dir> <file>..." >&2; exit 1; }
         load_settings
         job_args
         cache="$1"; shift
-        exec "$SWITCH_DIR/switch-playable.sh" -c "$cache" "${JOB_ARGS[@]}" "$@" ;;
+        exec "$SWITCH_DIR/switch-playable.sh" "${dry[@]}" -c "$cache" "${JOB_ARGS[@]}" "$@" ;;
     --scan)
         shift
         load_settings

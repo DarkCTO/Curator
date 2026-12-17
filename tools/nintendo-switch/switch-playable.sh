@@ -16,7 +16,12 @@
 # warning); decompress them with switch-decompress.sh to include them.
 #
 #   -c <dir>      cache folder for merged files (required)
-#   -n            say what would happen, merge nothing
+#   -n            merge nothing; print what launching needs instead:
+#                   ready<TAB><path>            playable now (one file, or a
+#                                               merge already in the cache)
+#                   merge<TAB><bytes><TAB><dir>  a merge is needed: about
+#                                               <bytes> (the inputs' size)
+#                                               in <dir>
 #   -k, --pure-bash   as for switch-merge.sh
 #
 # Exit status: 0 and the path on stdout; 1 on errors (messages on stderr).
@@ -53,7 +58,8 @@ for f in "${FILES[@]}"; do
 done
 [ "${#INPUTS[@]}" -gt 0 ] || { say "No .nsp or .xci file to play."; exit 1; }
 if [ "${#INPUTS[@]}" -eq 1 ]; then
-    printf '%s\n' "${INPUTS[0]}"; exit 0
+    if [ "$DRY" -eq 1 ]; then printf 'ready\t%s\n' "${INPUTS[0]}"; else printf '%s\n' "${INPUTS[0]}"; fi
+    exit 0
 fi
 
 # the game's title ID, from the files' own metadata
@@ -70,7 +76,9 @@ dir="$CACHE/$tid"
 sig="$(for f in "${INPUTS[@]}"; do stat -c '%n	%s	%Y' "$f"; done | sort)"
 if [ -f "$dir/sources.txt" ] && [ "$(cat "$dir/sources.txt")" = "$sig" ]; then
     for m in "$dir"/*.nsp; do
-        [ -f "$m" ] && { printf '%s\n' "$m"; exit 0; }
+        [ -f "$m" ] || continue
+        if [ "$DRY" -eq 1 ]; then printf 'ready\t%s\n' "$m"; else printf '%s\n' "$m"; fi
+        exit 0
     done
 fi
 
@@ -78,6 +86,7 @@ need=0
 for f in "${INPUTS[@]}"; do need=$(( need + $(stat -c %s "$f") )); done
 if [ "$DRY" -eq 1 ]; then
     say "Would merge ${#INPUTS[@]} files (about $(numfmt --to=iec "$need")) into $dir"
+    printf 'merge\t%s\t%s\n' "$need" "$dir"
     exit 0
 fi
 mkdir -p "$dir" || { say "Can't create $dir"; exit 1; }

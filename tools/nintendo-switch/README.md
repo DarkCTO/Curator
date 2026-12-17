@@ -112,7 +112,10 @@
 > one, else the game merged with switch-merge.sh into a cache folder
 > (`-c <dir>`, one subfolder per title ID), made once and reused until the
 > files change. The game's files are only read. The ES-DE tool's launchers
-> use it through `tui.sh --playable <cache> <file>...`.
+> use it through `tui.sh --playable <cache> <file>...`. With `-n` it
+> changes nothing and prints `ready<TAB><file>` or
+> `merge<TAB><bytes needed><TAB><cache subfolder>`, so the cache can make
+> room before a merge.
 >
 > **switch-scan.sh** (Curator addition): lists every game file (NSP, NSZ,
 > XCI, XCZ) in a folder and its subfolders, grouped by game: each base

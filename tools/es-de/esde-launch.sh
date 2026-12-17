@@ -14,8 +14,11 @@
 # (installed program, then the usual AppImage and Flatpak places).
 # ESDE_LAUNCH_EMULATOR=<path> overrides the search.
 #
-# A merge can take minutes on first launch; a desktop notification says so
-# (notify-send, if available). Output goes to <cache>/launch.log.
+# Before a game uses the cache, esde-cache.sh fit makes room for it (the
+# cache size limit, or space-saving mode: one merged game at a time), from
+# the tool's estimate (tui.sh --playable -n). A merge can take minutes on
+# first launch; a desktop notification says so (notify-send, if
+# available). Output goes to <cache>/launch.log.
 set -uo pipefail
 
 PREPARE=0
@@ -71,6 +74,19 @@ if [ "$PREPARE" -eq 0 ]; then
     emulator="$(find_emulator "$EMU")" || fail "Emulator not found: $EMU. Add its AppImage in Curator > Frontends > ES-DE > Install."
 fi
 
+# make room in the cache first (esde-cache.sh fit: the cache limit or
+# space-saving mode), using the tool's estimate of what the merge needs
+keep=""; need=0
+check="$(bash "$TOOL" --playable -n "$CACHE" "${FILES[@]}" 2>/dev/null | tail -n1)"
+case "$check" in
+    merge$'\t'*) IFS=$'\t' read -r _ need keep <<< "$check" ;;
+    ready$'\t'*) p="${check#ready$'\t'}"; case "$p" in "$CACHE"/*) keep="$(dirname "$p")" ;; esac ;;
+esac
+if [ -n "$keep" ]; then
+    bash "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/esde-cache.sh" -c "$(dirname "$CACHE")" fit "$need" --keep "$keep" 2>&1 \
+        | sed "s/^/$(date '+%F %T')   cache: /" >> "$LOG"
+fi
+
 # make the playable file; say so if it takes a while (a merge)
 out="$(mktemp)"; err="$(mktemp)"
 bash "$TOOL" --playable "$CACHE" "${FILES[@]}" > "$out" 2> "$err" &
@@ -85,6 +101,7 @@ playable="$(head -n1 "$out")"
 msg="$(tail -n 3 "$err")"
 rm -f "$out" "$err"
 [ "$rc" -eq 0 ] && [ -f "$playable" ] || fail "Couldn't prepare the game: ${msg:-unknown error}"
+case "$playable" in "$CACHE"/*) touch "$(dirname "$playable")/.last-used" ;; esac   # for "played longest ago"
 
 if [ "$PREPARE" -eq 1 ]; then printf '%s\n' "$playable"; exit 0; fi
 emu_args "$playable"

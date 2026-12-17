@@ -16,6 +16,7 @@ systems from Curator's game tools (see "Systems" below).
 | `esde-install.sh` | Downloads the latest ES-DE AppImage (from ES-DE's own `latest_release.json`, MD5-checked) into `~/Applications`, leaving an up-to-date copy alone. `--emulator <AppImage>` links an emulator there (or `--move`s it) so ES-DE's emulator search finds it, e.g. `Eden*.AppImage` for the Switch. |
 | `esde-roms.sh` | Gives ES-DE one entry per game: `esde-roms.sh switch=~/Games/Switch` fills `~/ROMs/switch` with a launcher per game (merge mode) or a link to each base game (`-m base`), and saves the ROM folder as ES-DE's `ROMDirectory` setting. Your games folder isn't changed. See "One entry per game" below. `-u <system>` removes the entries. |
 | `esde-launch.sh` | What a launcher runs: gets the game's playable file from its Curator tool (merging it on first start) and starts the emulator. `--prepare` only makes the playable file. |
+| `esde-cache.sh` | Keeps the merged games cache in check: `status` lists each merged game with its size and when it was last played; `clear [<system>/<id>...]` removes some or all; `fit <bytes>` makes room before a merge (the launchers run it), following the size limit or space-saving mode. See "The cache" below. |
 | `esde-uninstall.sh` | Undoes what the two scripts above did, from their record of it: removes the ROM folder links, the ROM folder if Curator created it (once only ES-DE's own leftovers are in it), the ES-DE AppImage it downloaded and the emulator links it made, moves emulators it moved back, and puts ES-DE's `ROMDirectory` back. Keeps ES-DE's data folder unless `--purge` (with `--backup <file.tar.gz>` to archive it first). |
 | `esde-gamelist.sh` | Manages `~/ES-DE/gamelists/<system>/gamelist.xml`. `sync` fills it from a Curator scan (below); `list`, `clean` (drop entries for files that are gone) and `set <path> <tag> [<value>]` (rename, hide, favorite...). |
 
@@ -78,6 +79,29 @@ then `Eden*.AppImage` / `*yujinx*.AppImage` in `~/Applications`,
 `~/AppImages`, `~/.local/share/applications`, `~/.local/bin`, `~/bin`, then
 Flatpak. Launch messages go to `<cache>/switch/launch.log`.
 
+### The cache
+
+Merged games are full copies, so the cache can grow as big as your
+library. The menu's Cache screen (or `esde-cache.sh`) keeps it in check:
+
+- **Size limit** (`CACHE_LIMIT`, e.g. `100G`; none by default). Before a
+  game is merged, its size is estimated from its files, and the merged
+  games played longest ago are removed until the cache plus the new merge
+  fits under the limit. A game bigger than the limit on its own still gets
+  merged (everything else is cleared for it) and the launch log says so.
+  Lowering the limit offers to apply it at once.
+- **Space-saving mode** (`CACHE_MODE=saving`): only one merged game is kept.
+  Starting a game that needs merging first removes every other merged
+  game, so switching games means merging again.
+- **Clear**: pick a merged game to remove it, or clear them all (with a
+  preview of what would go).
+
+A game being merged right now is never removed (its folder is locked while
+it merges). Games with a single file aren't copied, so they never use the
+cache. Removing a merged game never touches the files it was made from;
+it's just merged again the next time it's started. What was removed and
+why goes to `<cache>/<system>/launch.log`.
+
 ### Gamelist sync
 
 For Curator's entries, `esde-gamelist.sh sync switch` names each entry
@@ -119,7 +143,8 @@ set in this tool's ROM folders screen.
 ## Settings and files
 
 - Settings: `~/.config/curator/es-de.conf` (app folder, ES-DE data folder,
-  ROM folder, per-system folders).
+  ROM folder, per-system folders, entry mode, cache folder, `CACHE_LIMIT`,
+  `CACHE_MODE`).
 - ES-DE's data folder is `~/ES-DE` (or `$ESDE_APPDATA_DIR`): this tool
   writes only `settings/es_settings.xml` (the `ROMDirectory` line; other
   settings are kept) and `gamelists/`.

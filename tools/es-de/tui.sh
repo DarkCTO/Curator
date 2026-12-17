@@ -13,6 +13,9 @@
 #                without changing them (esde-roms.sh): a launcher that
 #                merges base, update and DLC on first start, or a link to
 #                the base game
+#   Cache        the merged games: size limit (games played longest ago
+#                removed first), space-saving mode (one at a time), clear
+#                (esde-cache.sh)
 #   Gamelists    fill a system's gamelist from a Curator scan, clean it,
 #                hide/favorite/rename entries (esde-gamelist.sh)
 #   Scrape       game metadata and media from ScreenScraper (not yet: it
@@ -51,6 +54,8 @@ DATA_DIR=""          # empty: ES-DE's default (~/ES-DE or $ESDE_APPDATA_DIR)
 ROM_DIR=""           # empty: ES-DE's ROMDirectory setting, else ~/ROMs
 ENTRY_MODE=merge     # merge: one launcher per game (merged on first start); base: links
 CACHE_DIR=""         # empty: ${XDG_CACHE_HOME:-~/.cache}/curator/es-de
+CACHE_LIMIT=""       # e.g. 100G; empty: no limit (esde-cache.sh reads it from here)
+CACHE_MODE=normal    # saving: only one merged game kept at a time
 declare -A SYS_DIR=()   # per system; empty: the game tool's games folder
 
 load_settings() {
@@ -63,6 +68,8 @@ load_settings() {
             ROM_DIR)  ROM_DIR="$value" ;;
             ENTRY_MODE) [ "$value" = base ] && ENTRY_MODE=base || ENTRY_MODE=merge ;;
             CACHE_DIR) CACHE_DIR="$value" ;;
+            CACHE_LIMIT) esde_size_bytes "$value" > /dev/null 2>&1 && CACHE_LIMIT="$value" ;;
+            CACHE_MODE) [ "$value" = saving ] && CACHE_MODE=saving || CACHE_MODE=normal ;;
             SYS_*)    [[ "${key#SYS_}" =~ ^[a-z0-9_-]+$ ]] && SYS_DIR[${key#SYS_}]="$value" ;;
         esac
     done < "$CONF"
@@ -71,8 +78,8 @@ save_settings() {
     local s
     mkdir -p "$CONF_DIR"
     {
-        printf 'APP_DIR=%s\nDATA_DIR=%s\nROM_DIR=%s\nENTRY_MODE=%s\nCACHE_DIR=%s\n' \
-            "$APP_DIR" "$DATA_DIR" "$ROM_DIR" "$ENTRY_MODE" "$CACHE_DIR"
+        printf 'APP_DIR=%s\nDATA_DIR=%s\nROM_DIR=%s\nENTRY_MODE=%s\nCACHE_DIR=%s\nCACHE_LIMIT=%s\nCACHE_MODE=%s\n' \
+            "$APP_DIR" "$DATA_DIR" "$ROM_DIR" "$ENTRY_MODE" "$CACHE_DIR" "$CACHE_LIMIT" "$CACHE_MODE"
         for s in "${!SYS_DIR[@]}"; do [ -n "${SYS_DIR[$s]}" ] && printf 'SYS_%s=%s\n' "$s" "${SYS_DIR[$s]}"; done
     } > "$CONF"
 }
@@ -211,7 +218,7 @@ setup_screen() {
             app)  pick_setting_dir APP_DIR "App folder" "~/Applications"; [ -n "$APP_DIR" ] || APP_DIR="~/Applications"; save_settings ;;
             data) pick_setting_dir DATA_DIR "ES-DE data folder" "~/ES-DE" ;;
             rom)  pick_setting_dir ROM_DIR "ES-DE ROM folder" "ES-DE's setting, else ~/ROMs" ;;
-            logs) logs_menu "Logs" install roms prepare gamelist uninstall ;;
+            logs) logs_menu "Logs" install roms prepare cache gamelist uninstall ;;
         esac
     done
 }
@@ -312,7 +319,7 @@ roms_screen() {
             items+=("$s" "$(printf '%-8s %s  [%s]' "$s:" "$([ -n "$d" ] && tui_tilde "$d" || echo "(no folder: choose one)")" "$(link_state "$s")")")
         done
         items+=("mode"    "Entries: $mode"
-                "cache"   "Cache:   $(tui_tilde "$(cache_dir)") (merged games, $(df -h --output=avail "$(d="$(cache_dir)"; while [ ! -d "$d" ]; do d="$(dirname "$d")"; done; echo "$d")" | tail -n1 | tr -d ' ') free)"
+                "cache"   "Cache:   $(cache_summary) >"
                 "preview" ">> Preview: the entries ES-DE will list (nothing is changed)"
                 "run"     ">> Make the entries in $(tui_tilde "$(rom_dir)")"
                 "prep"    ">> Prepare all games now (merge them ahead of the first start)"
@@ -324,7 +331,7 @@ roms_screen() {
         local -a margs=(-m "$ENTRY_MODE" -c "$(cache_dir)")
         case "$choice" in
             mode)  [ "$ENTRY_MODE" = merge ] && ENTRY_MODE=base || ENTRY_MODE=merge; save_settings ;;
-            cache) pick_setting_dir CACHE_DIR "Cache for merged games (needs about as much space as the games)" "~/.cache/curator/es-de" ;;
+            cache) cache_screen ;;
             preview) show_preview "ROM folders preview" "$ROMS_SH" -n "${COMMON[@]}" "${margs[@]}" "${ROMS_ARGS[@]}" ;;
             run)
                 [ "${#ROMS_ARGS[@]}" -gt 0 ] || { tui_msg "ROM folders" "No system has a games folder yet."; continue; }
@@ -332,14 +339,134 @@ roms_screen() {
             prep)
                 for s in "${SYSTEMS[@]}"; do
                     ls "$(rom_dir)/$s/"*.sh >/dev/null 2>&1 || continue
-                    tui_yesno "Prepare games" "Merge every $s game now, so they start right away later? This can take a long time and needs about as much free space in $(tui_tilde "$(cache_dir)") as the games themselves." "Prepare" "Cancel" || continue
+                    if [ "$CACHE_MODE" = saving ]; then
+                        tui_msg "Prepare games" "Space-saving mode keeps only one merged game in the cache, so preparing them all ahead would just remove each one again. Each game is merged when you start it instead (Cache screen to change the mode)."
+                        break
+                    fi
+                    local warn=""
+                    [ -n "$CACHE_LIMIT" ] && warn="
+
+The cache limit is $CACHE_LIMIT: if the games don't all fit, the ones prepared first are removed again to stay under it."
+                    tui_yesno "Prepare games" "Merge every $s game now, so they start right away later? This can take a long time and needs about as much free space in $(tui_tilde "$(cache_dir)") as the games themselves.$warn" "Prepare" "Cancel" || continue
                     run_job "Prepare $s games" prepare prepare_all "$s"
                 done ;;
             unlink)
                 tui_yesno "Remove entries" "Remove Curator's entries from $(tui_tilde "$(rom_dir)")? Your games aren't touched." "Remove" "Cancel" || continue
                 run_job "Remove entries" roms "$ROMS_SH" -u "${COMMON[@]}" "${SYSTEMS[@]}" ;;
-            logs) logs_menu "ROM folder logs" roms prepare ;;
+            logs) logs_menu "ROM folder logs" roms prepare cache ;;
             *) system_folder_menu "$choice" ;;
+        esac
+    done
+}
+
+# ---------------------------------------------------------------- Cache
+
+CACHE_SH="$ESDE_TOOL_DIR/esde-cache.sh"
+
+cache_free() {   # free space where the cache is (or would be)
+    local d
+    d="$(cache_dir)"; while [ ! -d "$d" ]; do d="$(dirname "$d")"; done
+    df -h --output=avail "$d" | tail -n1 | tr -d ' '
+}
+cache_status() {   # sets C_GAMES C_TOTAL
+    local kind rest
+    C_GAMES=0; C_TOTAL=0
+    while IFS=$'\t' read -r kind rest; do
+        case "$kind" in
+            ENTRY) C_GAMES=$((C_GAMES + 1)) ;;
+            TOTAL) C_TOTAL="${rest%%$'\t'*}" ;;
+        esac
+    done < <(bash "$CACHE_SH" -c "$(cache_dir)" status --tsv 2>/dev/null)
+}
+hsize() { numfmt --to=iec --suffix=B --format='%.1f' "${1:-0}"; }
+cache_limit_text() {
+    if [ "$CACHE_MODE" = saving ]; then echo "space-saving (one game at a time)"
+    elif [ -n "$CACHE_LIMIT" ]; then echo "limit $CACHE_LIMIT"
+    else echo "no limit"; fi
+}
+cache_summary() {
+    cache_status
+    printf '%s, %s game(s), %s, %s; %s free' "$(tui_tilde "$(cache_dir)")" "$C_GAMES" "$(hsize "$C_TOTAL")" "$(cache_limit_text)" "$(cache_free)"
+}
+
+set_cache_limit() {
+    local v
+    while true; do
+        v="$(tui_input "Cache size limit" "Most the merged games cache may hold, e.g. 100G or 1.5T. Before a game is merged, the games played longest ago are removed until the new merge fits under it (its size is estimated from the game's files).
+
+Leave empty for no limit." "$CACHE_LIMIT")" || return
+        v="${v// /}"
+        if [ -z "$v" ] || esde_size_bytes "$v" > /dev/null 2>&1; then break; fi
+        tui_msg "Cache size limit" "\"$v\" isn't a size. Use a number with K, M, G or T, e.g. 100G."
+    done
+    CACHE_LIMIT="$v"; save_settings
+    [ -n "$v" ] || return 0
+    cache_status
+    if [ "$C_TOTAL" -gt "$(esde_size_bytes "$v")" ] && \
+        tui_yesno "Cache size limit" "The cache holds $(hsize "$C_TOTAL"), over the new limit of $v. Remove the games played longest ago now, to get under it? (Otherwise it's done before the next merge.)" "Remove now" "Later"; then
+        run_job "Apply cache limit" cache bash "$CACHE_SH" -c "$(cache_dir)" fit 0
+    fi
+}
+
+cache_entry_menu() {   # cache_entry_menu <key> <bytes> <used> <file>
+    tui_yesno "$1" "$(basename "$4")
+$(hsize "$2"), last played $(date -d "@$3" '+%F %R')
+
+Remove this merged game from the cache? Its own files aren't touched; it's merged again the next time it's started." "Remove" "Back" || return
+    run_job "Remove from cache" cache bash "$CACHE_SH" -c "$(cache_dir)" clear "$1"
+}
+
+cache_logs() {
+    local f
+    local -a items=()
+    for f in "$(cache_dir)"/*/launch.log; do
+        [ -f "$f" ] && items+=("$(basename "$(dirname "$f")")" "$(tail -n1 "$f" | cut -c1-80)")
+    done
+    [ "${#items[@]}" -gt 0 ] || { tui_msg "Launch logs" "No games started from ES-DE yet."; return; }
+    f="$(tui_menu "Launch logs" "What happened each time a game was started from ES-DE (merging, cache clean-up, the emulator):" "${items[@]}")" || return
+    tui_textfile "launch.log ($f)" "$(cache_dir)/$f/launch.log"
+}
+
+cache_screen() {
+    local choice key bytes used file kind mode
+    while true; do
+        cache_status
+        local -a items=()
+        declare -A ent=()
+        while IFS=$'\t' read -r kind key bytes used file; do
+            [ "$kind" = ENTRY ] || continue
+            ent[$key]="$bytes"$'\t'"$used"$'\t'"$file"
+            items+=("$key" "$(printf '%9s  %s  %s' "$(hsize "$bytes")" "$(date -d "@$used" '+%F')" "$(basename "$file" | cut -c1-60)")")
+        done < <(bash "$CACHE_SH" -c "$(cache_dir)" status --tsv 2>/dev/null)
+        if [ "$CACHE_MODE" = saving ]; then mode="Space-saving: only the game being started is kept (others removed first)"
+        else mode="Normal: merged games are kept for the next start"; fi
+        items+=("folder"  "Folder:  $(tui_tilde "$(cache_dir)")"
+                "limit"   "Limit:   $([ -n "$CACHE_LIMIT" ] && echo "$CACHE_LIMIT (games played longest ago removed first)" || echo "none")"
+                "mode"    "Mode:    $mode"
+                "preview" ">> Preview: what Clear all would remove (nothing is changed)"
+                "clear"   ">> Clear all: remove every merged game"
+                "launch"  "   Launch logs (merging and clean-up when games start)"
+                "logs"    "   Logs of past clear-ups")
+        choice="$(tui_menu "Cache" "Games with an update or DLC are merged on their first start and kept here. Your game files aren't touched. Pick a game to remove it.
+$C_GAMES merged game(s), $(hsize "$C_TOTAL") in all; $(cache_free) free; $(cache_limit_text)" "${items[@]}")" || return
+        case "$choice" in
+            folder)  pick_setting_dir CACHE_DIR "Cache for merged games (needs about as much space as the games)" "~/.cache/curator/es-de" ;;
+            limit)   set_cache_limit ;;
+            mode)
+                if [ "$CACHE_MODE" = saving ]; then CACHE_MODE=normal; save_settings
+                elif tui_yesno "Space-saving mode" "Keep only one merged game in the cache: every time a game that needs merging is started, the other merged games are removed first. Uses the least space, but games are merged again (minutes, for big ones) when you switch between them." "Turn on" "Cancel"; then
+                    CACHE_MODE=saving; save_settings
+                    [ "$C_GAMES" -le 1 ] || ! tui_yesno "Space-saving mode" "The cache holds $C_GAMES merged games. Remove them all now? (Otherwise it's done the next time a game is started.)" "Remove now" "Later" || \
+                        run_job "Clear cache" cache bash "$CACHE_SH" -c "$(cache_dir)" clear
+                fi ;;
+            preview) show_preview "Clear cache preview" bash "$CACHE_SH" -n -c "$(cache_dir)" clear ;;
+            clear)
+                [ "$C_GAMES" -gt 0 ] || { tui_msg "Cache" "The cache is empty."; continue; }
+                tui_yesno "Clear cache" "Remove all $C_GAMES merged game(s) ($(hsize "$C_TOTAL"))? Your game files aren't touched; each game is merged again the next time it's started." "Clear" "Cancel" || continue
+                run_job "Clear cache" cache bash "$CACHE_SH" -c "$(cache_dir)" clear ;;
+            launch)  cache_logs ;;
+            logs)    logs_menu "Cache logs" cache ;;
+            *)       [ -n "${ent[$choice]:-}" ] && { IFS=$'\t' read -r bytes used file <<< "${ent[$choice]}"; cache_entry_menu "$choice" "$bytes" "$used" "$file"; } ;;
         esac
     done
 }
@@ -491,6 +618,7 @@ ES-DE: $([ -n "$app" ] && tui_tilde "$app" || echo "not installed")   ROM folder
             "Setup"     "App folder, ES-DE data folder, ROM folder, logs" \
             "Install"   "Install or update ES-DE; add emulator AppImages" \
             "ROMs"      "ROM folders: one entry per game, from your game folders" \
+            "Cache"     "Merged games: size limit, space-saving mode, clear" \
             "Gamelists" "Name games, link game folders, hide updates and DLC" \
             "Scrape"    "Game metadata and media from ScreenScraper (planned)" \
             "Launch"    "Start ES-DE" \
@@ -499,6 +627,7 @@ ES-DE: $([ -n "$app" ] && tui_tilde "$app" || echo "not installed")   ROM folder
             Setup)     setup_screen ;;
             Install)   install_screen ;;
             ROMs)      roms_screen ;;
+            Cache)     cache_screen ;;
             Gamelists) gamelists_screen ;;
             Scrape)    scrape_screen ;;
             Launch)    launch_esde ;;

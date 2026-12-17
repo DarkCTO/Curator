@@ -232,3 +232,31 @@ esde_override_remove() {
 
 # esde_override_empty <file> - the file holds no <system> at all any more.
 esde_override_empty() { ! grep -q '<system>' "$1" 2>/dev/null; }
+
+# ---------------------------------------------------------------- settings
+
+# esde_conf_get <key> - a value from the ES-DE tool's settings file
+# (${XDG_CONFIG_HOME:-~/.config}/curator/es-de.conf), empty if unset.
+esde_conf_get() {
+    local f="${XDG_CONFIG_HOME:-$HOME/.config}/curator/es-de.conf" key value
+    [ -f "$f" ] || return 0
+    while IFS='=' read -r key value; do
+        [ "$key" = "$1" ] && { printf '%s' "$value"; return 0; }
+    done < "$f"
+}
+
+# esde_cache_root - the merged games cache (all systems).
+esde_cache_root() {
+    local c; c="$(esde_conf_get CACHE_DIR)"
+    if [ -n "$c" ]; then esde_expand "$c"; else printf '%s/curator/es-de' "${XDG_CACHE_HOME:-$HOME/.cache}"; fi
+}
+
+# esde_size_bytes <size> - "100G", "1.5T", "500M", "12345" -> bytes; fails
+# on anything else. Empty means no limit (0).
+esde_size_bytes() {
+    local s="${1// /}"
+    [ -n "$s" ] || { echo 0; return 0; }
+    s="${s%[bB]}"; s="${s%[iI]}"
+    [[ "$s" =~ ^[0-9]+(\.[0-9]+)?[KkMmGgTt]?$ ]] || return 1
+    numfmt --from=iec "${s^^}" 2>/dev/null
+}
