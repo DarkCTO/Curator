@@ -210,7 +210,7 @@ for arg in "${ARGS[@]}"; do
     fi
     mode="$MODE"
     if [ "$mode" = merge ] && ! esde_override "$sys" >/dev/null; then
-        echo "  merge mode isn't available for $sys yet: using base mode"; mode=base
+        echo "  $sys games are one file each: one link per game"; mode=base
     fi
     if [ "$mode" = merge ] && [ "$(esde_override_state "$CUSTOM" "$sys")" = other ]; then
         echo "  $(esde_tilde "$CUSTOM") already has your own $sys entry, so ES-DE couldn't run Curator's launchers: using base mode" >&2
@@ -239,7 +239,7 @@ for arg in "${ARGS[@]}"; do
     record romsys "$d"
 
     # the games: one entry each
-    declare -A NAME=() FILES=() FSUM=() WANT=()
+    declare -A NAME=() FILES=() FSUM=() WANT=() TAKEN=()
     ORDER=()
     while IFS=$'\t' read -r kind a b c; do
         case "$kind" in
@@ -253,14 +253,26 @@ for arg in "${ARGS[@]}"; do
     for id in "${ORDER[@]}"; do
         mapfile -t files < <(printf '%s' "${FILES[$id]}")
         bases=(); prim=""
-        for f in "${files[@]}"; do [[ "${FSUM[$f]}" == Base* ]] && bases+=("$f"); done
+        for f in "${files[@]}"; do esde_is_base "${FSUM[$f]}" && bases+=("$f"); done
         if [ "${#bases[@]}" -eq 0 ]; then nobase=$((nobase + 1)); continue; fi
         for f in "${bases[@]}"; do [[ "${FSUM[$f]}" == *Update* ]] && { prim="$f"; break; }; done
         if [ -z "$prim" ]; then
-            prim="$(for f in "${bases[@]}"; do v="${FSUM[$f]#Base v}"; printf '%s\t%s\n' "${v%%[ +]*}" "$f"; done \
-                    | sort -t$'\t' -k1,1nr | head -n1 | cut -f2)"
+            if [[ "${FSUM[${bases[0]}]}" == Base\ v* ]]; then
+                prim="$(for f in "${bases[@]}"; do v="${FSUM[$f]#Base v}"; printf '%s\t%s\n' "${v%%[ +]*}" "$f"; done \
+                        | sort -t$'\t' -k1,1nr | head -n1 | cut -f2)"
+            else
+                prim="${bases[0]}"   # the tool lists a game's best file first
+            fi
         fi
-        base="$(esde_safe_name "${NAME[$id]}") [${id^^}]"
+        # "<name> [TITLEID]" for the Switch; just the name otherwise (as ES-DE
+        # and scrapers expect), " (2)" etc. when two games share it
+        if esde_is_titleid "$id"; then base="$(esde_safe_name "${NAME[$id]}") [${id^^}]"
+        else
+            base="$(esde_safe_name "${NAME[$id]}")"
+            local_n=2; b0="$base"
+            while [ -n "${TAKEN[$base]:-}" ]; do base="$b0 ($local_n)"; local_n=$((local_n + 1)); done
+        fi
+        TAKEN[$base]=1
         if [ "$mode" = base ]; then
             ext="${prim##*.}"; entry="$base.${ext,,}"
         else
@@ -307,7 +319,7 @@ for arg in "${ARGS[@]}"; do
         { printf '# Curator ES-DE entries: system=%s mode=%s source=%s\n' "$sys" "$mode" "$src"; cat "$index"; } > "$d/$MARKER"
     fi
     rm -f "$index"
-    unset NAME FILES FSUM WANT
+    unset NAME FILES FSUM WANT TAKEN
 
     # how ES-DE starts them
     if [ "$mode" = merge ]; then

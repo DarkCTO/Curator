@@ -300,11 +300,15 @@ cmd_sync() {
         prim=""
         # the file to launch: a merged file (base + update) first, then the
         # newest base version, then the first base found
-        for f in "${files[@]}"; do [[ "${FSUM[$f]}" == Base* ]] && bases+=("$f"); done
+        for f in "${files[@]}"; do esde_is_base "${FSUM[$f]}" && bases+=("$f"); done
         for f in "${bases[@]+"${bases[@]}"}"; do [[ "${FSUM[$f]}" == *Update* ]] && { prim="$f"; break; }; done
         if [ -z "$prim" ] && [ "${#bases[@]}" -gt 0 ]; then
-            prim="$(for f in "${bases[@]}"; do v="${FSUM[$f]#Base v}"; printf '%s\t%s\n' "${v%%[ +]*}" "$f"; done \
-                    | sort -t$'\t' -k1,1nr | head -n1 | cut -f2)"
+            if [[ "${FSUM[${bases[0]}]}" == Base\ v* ]]; then
+                prim="$(for f in "${bases[@]}"; do v="${FSUM[$f]#Base v}"; printf '%s\t%s\n' "${v%%[ +]*}" "$f"; done \
+                        | sort -t$'\t' -k1,1nr | head -n1 | cut -f2)"
+            else
+                prim="${bases[0]}"   # the tool lists a game's best file first
+            fi
         fi
         for f in "${files[@]}"; do
             rel="$(relpath "$f")" || { n_skipped=$((n_skipped + 1)); continue; }

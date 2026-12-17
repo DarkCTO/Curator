@@ -187,6 +187,17 @@ check "-u removes Curator's custom system, keeps yours" [ "$(esde_override_state
 "$T/esde-roms.sh" -H "$H" -r "$R" "bad name=$G" > "$W/o" 2>&1
 check "bad system name refused" [ $? -ne 0 ]
 
+# a tool whose games are single files with no title IDs (like the NES tool)
+NG="$W/games-nesx"; mkdir -p "$NG"; : > "$NG/a.nes"; : > "$NG/b.zip"; : > "$NG/b2.nes"; : > "$NG/c.nes"
+printf 'GROUP\tnes-0000000a\tGame A (USA)\tNo-Intro verified\nFILE\tnes-0000000a\t%s\tverified\nFILE\tnes-0000000a\t%s\theader differs\n' "$NG/b2.nes" "$NG/a.nes" > "$W/nscan"
+printf 'GROUP\tnes-0000000b\tGame B: Part 2\tunknown dump\nFILE\tnes-0000000b\t%s\tunknown\n' "$NG/b.zip" >> "$W/nscan"
+printf 'GROUP\tnes-0000000c\tGame A (USA)\tunknown dump\nFILE\tnes-0000000c\t%s\tunknown\n' "$NG/c.nes" >> "$W/nscan"
+"$T/esde-roms.sh" -H "$H" -r "$W/roms8" --from "$W/nscan" nesx="$NG" > "$W/o" 2>&1
+check "single-file games: one link per game, named by the game alone" [ "$(readlink "$W/roms8/nesx/Game A (USA).nes")" = "$NG/b2.nes" ]
+check "single-file games: the tool's first (best) file is the one linked" not has "$W/o" "a.nes"
+check "single-file games: ':' made safe, extension kept" [ -L "$W/roms8/nesx/Game B - Part 2.zip" ]
+check "single-file games: two games with one name: (2)" [ "$(readlink "$W/roms8/nesx/Game A (USA) (2).nes")" = "$NG/c.nes" ]
+
 # a system no Curator tool handles: its folder is linked as is
 GB="$W/games-gba"; mkdir -p "$GB"; : > "$GB/Some Game (USA).gba"
 mkdir -p "$W/roms5/gba"

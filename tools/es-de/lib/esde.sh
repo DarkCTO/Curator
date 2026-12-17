@@ -154,6 +154,13 @@ esde_find_tool() {
     return 1
 }
 
+# esde_is_base <file summary> - a file that can be started on its own: not
+# an update or DLC (Switch); for tools without those, every file.
+esde_is_base() { [[ "$1" != Update* && "$1" != DLC* ]]; }
+
+# esde_is_titleid <id> - a 16-digit title ID (Switch), shown in entry names
+esde_is_titleid() { [[ "$1" =~ ^[0-9A-Fa-f]{16}$ ]]; }
+
 # esde_safe_name <name> - a game name usable as a file name.
 esde_safe_name() {
     local s="$1"

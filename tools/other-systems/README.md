@@ -20,8 +20,8 @@ tracks or a multi-disc game's discs aren't listed as separate games.
 Files are read only by name and size; nothing is changed.
 
 Systems that another Curator tool handles (their `tui.sh` says
-`# curator-esde-system: <system>`, e.g. the Switch tool) are left to that
-tool.
+`# curator-esde-system: <system>`, e.g. the Switch and NES tools) are left
+to that tool.
 
 ## Scripts
 
@@ -41,7 +41,7 @@ files is left alone. The link is recorded, so ES-DE's uninstall (or
 "Remove Curator's entries") removes it again. Your games aren't moved or
 changed. The default emulator ES-DE names for the system is set up where
 Curator knows how to download it. For the others (e.g. RetroArch, ES-DE's
-default for the NES), the ES-DE tool tells you where to put it.
+default for many of these systems), the ES-DE tool tells you where to put it.
 
 ## Tests
 
