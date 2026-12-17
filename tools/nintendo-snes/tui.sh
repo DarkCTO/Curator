@@ -77,7 +77,7 @@ games_dir() {
     if sub="$(system_subdir "$d" snes)"; then printf '%s' "$sub"; else printf '%s' "$d"; fi
 }
 dat_label() {
-    if snes_dat_ready 2>/dev/null; then echo "No-Intro list $(snes_dat_version)"; else echo "no No-Intro list yet (Setup)"; fi
+    if snes_dat_ready 2>/dev/null; then echo "No-Intro list $(snes_dat_version)"; else echo "no No-Intro list yet (downloaded before verifying)"; fi
 }
 
 # ---------------------------------------------------------------- jobs
@@ -142,7 +142,6 @@ $(dat_label)" "${items[@]}")" || return 0
         case "$choice" in
             check)  show_preview "$name: check" "$CHECK_SH" "${files[@]}" ;;
             rename)
-                snes_dat_ready 2>/dev/null || { tui_msg "Rename" "Get the No-Intro list first (Setup)."; continue; }
                 show_preview "$name: rename preview" "$RENAME_SH" -n "${files[@]}"
                 tui_yesno "Rename" "Rename as previewed?" "Rename" "Cancel" || continue
                 run_job "Rename" rename "$RENAME_SH" "${files[@]}"
@@ -188,7 +187,7 @@ setup_screen() {
         choice="$(tui_menu "Setup" "Settings: $(tui_tilde "$CONF")
 The No-Intro list is kept in $(tui_tilde "$SNES_DATA")" \
             "folder" "Games folder: $(if [ -n "$GAMES_DIR" ]; then tui_tilde "$GAMES_DIR"; elif [ -n "$(games_dir)" ]; then echo "$(tui_tilde "$(games_dir)") (Curator's)"; else echo "not set"; fi)" \
-            "dat"    "No-Intro list: $(dat_label | sed 's/^No-Intro list //') - download the newest" \
+            "dat"    "No-Intro list: $(dat_label | sed 's/^No-Intro list //') - check for a newer one now (also done before every verify)" \
             "import" "Use a No-Intro DAT you downloaded (clrmamepro format)" \
             "logs"   "Logs of past runs")" || return
         case "$choice" in
@@ -216,11 +215,9 @@ Games folder: $(if [ -n "$(games_dir)" ]; then tui_tilde "$(games_dir)"; else ec
             Browse) browse_screen ;;
             Verify)
                 need_games_dir || continue
-                snes_dat_ready 2>/dev/null || { tui_msg "Verify" "Get the No-Intro list first (Setup)."; continue; }
                 run_job "Verify" verify "$SCAN_SH" "$(games_dir)" ;;
             Rename)
                 need_games_dir || continue
-                snes_dat_ready 2>/dev/null || { tui_msg "Rename" "Get the No-Intro list first (Setup)."; continue; }
                 show_preview "Rename preview" "$RENAME_SH" -n "$(games_dir)"
                 tui_yesno "Rename" "Rename the games in $(tui_tilde "$(games_dir)") as previewed? Nothing is overwritten." "Rename" "Cancel" || continue
                 run_job "Rename" rename "$RENAME_SH" "$(games_dir)" ;;

@@ -2,10 +2,15 @@
 # nes-dat.sh - gets the No-Intro list of NES dumps, used to verify games
 # and give them their proper names.
 #
-# Usage: nes-dat.sh [update | status | import <file.dat>]
+# Usage: nes-dat.sh [update [--auto] | status | import <file.dat>]
 #
-#   update   download the newest list (libretro-database's copy of the
-#            No-Intro NES DAT, clrmamepro format) - the default
+#   update   get the newest list (libretro-database's copy of the No-Intro
+#            NES DAT, clrmamepro format) - the default. Only downloaded
+#            when it changed (the server's ETag is kept).
+#            --auto: what the scan, check and rename scripts run before
+#            verifying: at most once every 10 minutes, quiet unless the
+#            list changed or can't be checked (then the installed one is
+#            used); a list you imported yourself is left alone.
 #   status   say which list is installed
 #   import   use a DAT you downloaded yourself (e.g. from datomatic.no-intro.org,
 #            clrmamepro format)
@@ -33,17 +38,46 @@ install_dat() {   # install_dat <file>
 
 case "${1:-update}" in
     update)
-        tmp="$(mktemp)"; trap 'rm -f "$tmp"' EXIT
-        echo "Downloading the No-Intro NES list (libretro-database)..."
-        curl -fsSL -m 120 -o "$tmp" "$NES_DAT_URL" || { echo "Download failed: $NES_DAT_URL" >&2; exit 1; }
+        AUTO=0; [ "${2:-}" = --auto ] && AUTO=1
+        STAMP="$NES_DATA/.checked"; ETAG="$NES_DATA/.etag"
+        if [ "$AUTO" -eq 1 ]; then
+            # a list you imported stays; checked at most every 10 minutes
+            [ -f "$NES_DATA/.imported" ] && [ -s "$NES_DAT" ] && exit 0
+            [ -s "$NES_DAT" ] && [ -n "$(find "$STAMP" -mmin -10 2>/dev/null)" ] && exit 0
+        fi
+        mkdir -p "$NES_DATA"
+        tmp="$(mktemp)"; trap 'rm -f "$tmp" "$tmp.etag"' EXIT
+        [ "$AUTO" -eq 1 ] || echo "Checking for a newer No-Intro NES list (libretro-database)..."
+        # the ETag of the list we have: an unchanged list isn't downloaded again
+        etag=(); [ -s "$NES_DAT" ] && [ -s "$ETAG" ] && etag=(--etag-compare "$ETAG")
+        if ! curl -fsSL -m 120 "${etag[@]}" --etag-save "$tmp.etag" -o "$tmp" "$NES_DAT_URL"; then
+            if [ -s "$NES_DAT" ]; then
+                echo "(couldn't check for a newer No-Intro NES list: using $(nes_dat_version || echo "the installed one"))" >&2
+                touch "$STAMP"; exit 0
+            fi
+            echo "Download failed: $NES_DAT_URL" >&2; exit 1
+        fi
+        touch "$STAMP"
+        if [ ! -s "$tmp" ] && [ -s "$NES_DAT" ]; then   # 304: not changed
+            [ "$AUTO" -eq 1 ] || echo "Already up to date: $(nes_dat_version || echo "unknown version")."
+            nes_dat_ready; exit 0
+        fi
         check_dat "$tmp" || exit 1
         new="$(sed -n 's/^[[:space:]]*version "\(.*\)"/\1/p' "$tmp" | head -n1)"
         if [ -s "$NES_DAT" ] && cmp -s "$tmp" "$NES_DAT"; then
-            echo "Already up to date: ${new:-unknown version}."
-            nes_dat_ready
-            exit 0
+            [ -s "$tmp.etag" ] && cp "$tmp.etag" "$ETAG"
+            [ "$AUTO" -eq 1 ] || echo "Already up to date: ${new:-unknown version}."
+            nes_dat_ready; exit 0
         fi
-        install_dat "$tmp" ;;
+        old="$(nes_dat_version)"
+        if [ "$AUTO" -eq 1 ]; then
+            install_dat "$tmp" > /dev/null || exit 1
+            echo "No-Intro NES list updated: ${old:+$old -> }${new:-unknown version}" >&2
+        else
+            install_dat "$tmp" || exit 1
+        fi
+        rm -f "$NES_DATA/.imported"
+        if [ -s "$tmp.etag" ]; then cp "$tmp.etag" "$ETAG"; else rm -f "$ETAG"; fi ;;
     status)
         if [ -s "$NES_DAT" ]; then
             nes_dat_ready
@@ -55,7 +89,8 @@ case "${1:-update}" in
         fi ;;
     import)
         [ -f "${2:-}" ] || { echo "usage: nes-dat.sh import <file.dat>" >&2; exit 1; }
-        check_dat "$2" && install_dat "$2" ;;
+        check_dat "$2" && install_dat "$2" && touch "$NES_DATA/.imported" && rm -f "$NES_DATA/.etag" \
+            && echo "(kept as it is: \"update\" replaces it with libretro-database's list)" ;;
     -h|--help) sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
     *) echo "Unknown command: $1 (update, status, import)" >&2; exit 1 ;;
 esac

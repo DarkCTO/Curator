@@ -6,6 +6,7 @@ T="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
 export NES_DATA_DIR="$W/data" XDG_CONFIG_HOME="$W/cfg"
 unset CURATOR_ROOT CURATOR_GAMES_DIR
+export NES_DAT_AUTO=0 NES_DAT_URL="file:///nonexistent"   # (turned on below, with a local list)
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS + 1)); echo "  ok   $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL $1"; }
@@ -145,6 +146,30 @@ check "--scan of a main ROM folder: only its nes subfolder" grep -q "	$M/Nes/" "
 mkdir -p "$W/xdg/curator/nes"; printf 'x' > "$W/xdg/curator/nes/nes.dat"
 ( unset NES_DATA_DIR; export XDG_DATA_HOME="$W/xdg"; source "$T/lib/nes.sh" )
 check "the list moves from the old tool name's folder (nes) to nintendo-nes" [ -f "$W/xdg/curator/nintendo-nes/nes.dat" ] && [ ! -e "$W/xdg/curator/nes" ]
+echo "== the newest list before verifying"
+AD="$W/autodata"; V="$W/served.dat"
+sed 's/version "2099.01.01"/version "2099.01.02"/' "$W/test.dat" > "$V"
+au() { NES_DAT_AUTO=1 NES_DATA_DIR="$AD" NES_DAT_URL="file://$V" "$@"; }
+au "$T/nes-scan.sh" --tsv "$G" > "$W/a" 2> "$W/ae"
+check "no list yet: the scan gets it first, then verifies" has "$W/ae" "list updated: 2099.01.02" && grep -q $'\tverified\t' "$W/a"
+sed 's/version "2099.01.01"/version "2099.01.03"/' "$W/test.dat" > "$V"
+au "$T/nes-scan.sh" --tsv "$G" > /dev/null 2> "$W/ae"
+check "checked at most every 10 minutes" not has "$W/ae" "updated" && [ "$(NES_DATA_DIR="$AD" bash -c 'source "$1/lib/nes.sh"; nes_dat_version' _ "$T")" = 2099.01.02 ]
+rm -f "$AD/.checked"
+au "$T/nes-check.sh" "$G/Homebrew.nes" > /dev/null 2> "$W/ae"
+check "a newer list replaces the old one before checking" has "$W/ae" "list updated: 2099.01.02 -> 2099.01.03"
+rm -f "$AD/.checked"
+au "$T/nes-scan.sh" --tsv "$G" > /dev/null 2> "$W/ae"
+check "unchanged: nothing said" [ ! -s "$W/ae" ]
+rm -f "$AD/.checked"
+NES_DAT_AUTO=1 NES_DATA_DIR="$AD" NES_DAT_URL="file://$W/gone.dat" "$T/nes-scan.sh" --tsv "$G" > "$W/a" 2> "$W/ae"
+check "offline: says so, verifies with the list it has" has "$W/ae" "couldn't check" && grep -q $'\tverified\t' "$W/a"
+NES_DATA_DIR="$AD" "$T/nes-dat.sh" import "$W/test.dat" > /dev/null 2>&1
+rm -f "$AD/.checked"
+au "$T/nes-scan.sh" --tsv "$G" > /dev/null 2> "$W/ae"
+check "a list you imported isn't replaced by itself" not has "$W/ae" "updated" && [ "$(NES_DATA_DIR="$AD" bash -c 'source "$1/lib/nes.sh"; nes_dat_version' _ "$T")" = 2099.01.01 ]
+au "$T/nes-dat.sh" update > "$W/ae" 2>&1
+check "... but update does" [ "$(NES_DATA_DIR="$AD" bash -c 'source "$1/lib/nes.sh"; nes_dat_version' _ "$T")" = 2099.01.03 ]
 echo
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

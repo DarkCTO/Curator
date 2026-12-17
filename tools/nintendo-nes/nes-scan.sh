@@ -45,6 +45,7 @@ done
 [ "${#INPUTS[@]}" -gt 0 ] || INPUTS=("$NES_DIR")
 
 # the No-Intro list, in memory: DAT["crc:size"]="game\trom name\tregion"
+nes_dat_auto   # the newest No-Intro list first
 declare -A DAT=()
 HAVE_DAT=0
 if nes_dat_ready 2>/dev/null; then

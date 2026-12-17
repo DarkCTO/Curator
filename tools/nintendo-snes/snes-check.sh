@@ -16,6 +16,7 @@ export LC_ALL=C
 SNES_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 source "$SNES_DIR/lib/snes.sh"
 [ $# -gt 0 ] || { sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 1; }
+snes_dat_auto   # the newest No-Intro list first
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 HAVE_DAT=0; snes_dat_ready 2>/dev/null && HAVE_DAT=1
 human() { numfmt --to=iec --suffix=B "$1" 2>/dev/null || echo "$1 bytes"; }

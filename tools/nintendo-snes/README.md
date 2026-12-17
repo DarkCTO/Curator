@@ -20,6 +20,15 @@ from [libretro-database](https://github.com/libretro/libretro-database)
 `~/.local/share/curator/nintendo-snes/` with an index built from it, never
 in Curator's folder.
 
+The newest list is fetched by itself before games are verified: the scan,
+check and rename scripts (so Verify, Browse, Rename, Curator's Games
+screen and ES-DE's ROM sync) first ask libretro-database whether the list
+changed, at most once every 10 minutes. The list is downloaded only when
+it changed (the server's ETag is kept), so the check costs one small
+request. Offline, the installed list is used and the scripts say so. A
+list you imported yourself is kept until you run `snes-dat.sh update`.
+`SNES_DAT_AUTO=0` turns the check off.
+
 No-Intro lists the cartridge's data as it is (`.sfc`). Many older dumps
 carry a 512-byte header from a copier (Super Magicom, Super Wild Card...)
 in front of it; a file whose size is 512 bytes past a whole number of KiB
@@ -38,7 +47,7 @@ has one, and is matched without it:
 | `snes-scan.sh` | Lists your games: `snes-scan.sh ~/ROMS`. Copies of the same game data are one game whatever their names (the id is `snes-` + the CRC32 of the data without a copier header), named from No-Intro, best copy first, with the cartridge's layout and any extra chip. `--tsv` gives one line per ROM; `--curator` Curator's scan format. |
 | `snes-check.sh` | Everything about a ROM: archive, copier header, the cartridge header (title, LoROM/HiROM/ExHiROM and where the header is, SlowROM/FastROM, the chips: DSP, Super FX, SA-1, S-DD1, SPC7110, ...; ROM size against the data's, save RAM, region and TV system, version), the checksum worked out from the data (mirroring a ROM whose size isn't a power of two, like the console does) against the header's, CRC32/MD5/SHA-1 with and without the copier header, and the No-Intro game, region and file name. |
 | `snes-rename.sh` | Renames files to their No-Intro names (`-n` for a dry run). An archive keeps its extension (`Game (USA).zip`); the ROM inside isn't renamed, since rewriting the archive would change its checksums. A loose ROM with a copier header keeps its own extension (`Game (USA).smc`), since it isn't No-Intro's `.sfc` byte for byte. Unknown dumps, archives holding several ROMs, and names already taken are skipped; a verified copy gets the name before other copies; nothing is overwritten. |
-| `snes-dat.sh` | The No-Intro list: `update`, `status`, `import <file>`. |
+| `snes-dat.sh` | The No-Intro list: `update` (only downloads a changed list; `--auto` is what the other scripts run first), `status`, `import <file>`. |
 | `tui.sh` | The menu: Setup (games folder, No-Intro list, logs), Browse (games by title; check and rename each), Verify (report for the whole folder), Rename (preview, then rename). Logs are saved in `tools/nintendo-snes/logs/`. |
 
 ## In Curator and ES-DE

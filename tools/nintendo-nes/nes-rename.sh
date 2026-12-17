@@ -21,6 +21,7 @@ source "$NES_DIR/lib/nes.sh"
 DRY=0
 [ "${1:-}" = -n ] && { DRY=1; shift; }
 [ $# -gt 0 ] || { sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 1; }
+nes_dat_auto   # the newest No-Intro list first
 nes_dat_ready 2>/dev/null || { echo "No No-Intro list installed: run nes-dat.sh update first." >&2; exit 1; }
 [ "$DRY" -eq 1 ] && echo "Dry run: nothing will be renamed."
 

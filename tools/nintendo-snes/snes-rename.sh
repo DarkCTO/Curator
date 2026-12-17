@@ -22,6 +22,7 @@ source "$SNES_DIR/lib/snes.sh"
 DRY=0
 [ "${1:-}" = -n ] && { DRY=1; shift; }
 [ $# -gt 0 ] || { sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 1; }
+snes_dat_auto   # the newest No-Intro list first
 snes_dat_ready 2>/dev/null || { echo "No No-Intro list installed: run snes-dat.sh update first." >&2; exit 1; }
 [ "$DRY" -eq 1 ] && echo "Dry run: nothing will be renamed."
 

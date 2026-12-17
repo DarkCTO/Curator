@@ -142,6 +142,14 @@ nes_dat_index() {
 
 nes_dat_ready() { [ -s "$NES_INDEX" ] || { [ -s "$NES_DAT" ] && nes_dat_index; }; }
 
+# nes_dat_auto - gets the newest list before verifying (nes-dat.sh
+# update --auto: at most every 10 minutes, only downloaded when it changed;
+# messages on stderr). NES_DAT_AUTO=0 turns it off.
+nes_dat_auto() {
+    [ "${NES_DAT_AUTO:-1}" = 1 ] || return 0
+    bash "$(dirname "${BASH_SOURCE[0]}")/../nes-dat.sh" update --auto >&2 || true
+}
+
 # nes_dat_version - the DAT's version line, empty without one
 nes_dat_version() { [ -s "$NES_DAT" ] && sed -n 's/^[[:space:]]*version "\(.*\)"/\1/p' "$NES_DAT" | head -n1; }
 

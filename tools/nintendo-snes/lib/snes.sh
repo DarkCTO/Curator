@@ -157,6 +157,14 @@ snes_dat_index() {
 
 snes_dat_ready() { [ -s "$SNES_INDEX" ] || { [ -s "$SNES_DAT" ] && snes_dat_index; }; }
 
+# snes_dat_auto - gets the newest list before verifying (snes-dat.sh
+# update --auto: at most every 10 minutes, only downloaded when it changed;
+# messages on stderr). SNES_DAT_AUTO=0 turns it off.
+snes_dat_auto() {
+    [ "${SNES_DAT_AUTO:-1}" = 1 ] || return 0
+    bash "$(dirname "${BASH_SOURCE[0]}")/../snes-dat.sh" update --auto >&2 || true
+}
+
 # snes_dat_version - the DAT's version line, empty without one
 snes_dat_version() { [ -s "$SNES_DAT" ] && sed -n 's/^[[:space:]]*version "\(.*\)"/\1/p' "$SNES_DAT" | head -n1; }
 

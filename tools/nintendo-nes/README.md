@@ -19,6 +19,15 @@ from [libretro-database](https://github.com/libretro/libretro-database)
 `~/.local/share/curator/nintendo-nes/` with an index built from it, never in
 Curator's folder.
 
+The newest list is fetched by itself before games are verified: the scan,
+check and rename scripts (so Verify, Browse, Rename, Curator's Games
+screen and ES-DE's ROM sync) first ask libretro-database whether the list
+changed, at most once every 10 minutes. The list is downloaded only when
+it changed (the server's ETag is kept), so the check costs one small
+request. Offline, the installed list is used and the scripts say so. A
+list you imported yourself is kept until you run `nes-dat.sh update`.
+`NES_DAT_AUTO=0` turns the check off.
+
 The list has each dump twice: with its 16-byte iNES header (`.nes`, the
 whole file) and without it (`.unh`). A ROM is matched by the whole file
 first, then by its data without the header:
@@ -37,7 +46,7 @@ first, then by its data without the header:
 | `nes-scan.sh` | Lists your games: `nes-scan.sh ~/ROMS`. Copies of the same game data are one game whatever their names (the id is `nes-` + the CRC32 of the data without the header), named from No-Intro, best copy first. `--tsv` gives one line per ROM; `--curator` Curator's scan format. |
 | `nes-check.sh` | Everything about a ROM: archive, format (iNES, NES 2.0, UNIF, FDS), mapper and submapper (with the board family for common ones), PRG/CHR sizes, mirroring, battery, TV system, trainer, header junk (e.g. "DiskDude!"), size vs header, CRC32/MD5/SHA-1 with and without the header, and the No-Intro game, region and file name. |
 | `nes-rename.sh` | Renames files to their No-Intro names (`-n` for a dry run). An archive keeps its extension (`Game (USA).zip`); the ROM inside isn't renamed, since rewriting the archive would change its checksums (e.g. TorrentZip). Unknown dumps, archives holding several ROMs, and names already taken are skipped; a verified copy gets the name before other copies; nothing is overwritten. |
-| `nes-dat.sh` | The No-Intro list: `update`, `status`, `import <file>`. |
+| `nes-dat.sh` | The No-Intro list: `update` (only downloads a changed list; `--auto` is what the other scripts run first), `status`, `import <file>`. |
 | `tui.sh` | The menu: Setup (games folder, No-Intro list, logs), Browse (games by title; check and rename each), Verify (report for the whole folder), Rename (preview, then rename). Logs are saved in `tools/nintendo-nes/logs/`. |
 
 ## In Curator and ES-DE

@@ -8,6 +8,7 @@ W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
 export HOME="$W/home" SNES_DATA_DIR="$W/data" XDG_CONFIG_HOME="$W/cfg" XDG_DATA_HOME="$W/xdg" XDG_CACHE_HOME="$W/cache"
 mkdir -p "$HOME"
 unset CURATOR_ROOT CURATOR_GAMES_DIR
+export SNES_DAT_AUTO=0 SNES_DAT_URL="file:///nonexistent"   # (turned on below, with a local list)
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS + 1)); echo "  ok   $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL $1"; }
@@ -147,6 +148,30 @@ bash "$T/tui.sh" --scan "$M" > "$W/t" 2>&1
 check "--scan of a main ROM folder: only its snes subfolder" grep -q "	$M/Snes/" "$W/t" && not grep -q "$M/nes/" "$W/t"
 CURATOR_GAMES_DIR="$M" bash "$T/tui.sh" --games-dir > "$W/t"
 check "--games-dir: Curator's folder, narrowed to snes" [ "$(head -n1 "$W/t")" = "$M/Snes" ]
+echo "== the newest list before verifying"
+AD="$W/autodata"; V="$W/served.dat"
+sed 's/version "2099.01.01"/version "2099.01.02"/' "$W/test.dat" > "$V"
+au() { SNES_DAT_AUTO=1 SNES_DATA_DIR="$AD" SNES_DAT_URL="file://$V" "$@"; }
+au "$T/snes-scan.sh" --tsv "$G" > "$W/a" 2> "$W/ae"
+check "no list yet: the scan gets it first, then verifies" has "$W/ae" "list updated: 2099.01.02" && grep -q $'\tverified\t' "$W/a"
+sed 's/version "2099.01.01"/version "2099.01.03"/' "$W/test.dat" > "$V"
+au "$T/snes-scan.sh" --tsv "$G" > /dev/null 2> "$W/ae"
+check "checked at most every 10 minutes" not has "$W/ae" "updated" && [ "$(SNES_DATA_DIR="$AD" bash -c 'source "$1/lib/snes.sh"; snes_dat_version' _ "$T")" = 2099.01.02 ]
+rm -f "$AD/.checked"
+au "$T/snes-check.sh" "$G/Hack.sfc" > /dev/null 2> "$W/ae"
+check "a newer list replaces the old one before checking" has "$W/ae" "list updated: 2099.01.02 -> 2099.01.03"
+rm -f "$AD/.checked"
+au "$T/snes-scan.sh" --tsv "$G" > /dev/null 2> "$W/ae"
+check "unchanged: nothing said" [ ! -s "$W/ae" ]
+rm -f "$AD/.checked"
+SNES_DAT_AUTO=1 SNES_DATA_DIR="$AD" SNES_DAT_URL="file://$W/gone.dat" "$T/snes-scan.sh" --tsv "$G" > "$W/a" 2> "$W/ae"
+check "offline: says so, verifies with the list it has" has "$W/ae" "couldn't check" && grep -q $'\tverified\t' "$W/a"
+SNES_DATA_DIR="$AD" "$T/snes-dat.sh" import "$W/test.dat" > /dev/null 2>&1
+rm -f "$AD/.checked"
+au "$T/snes-scan.sh" --tsv "$G" > /dev/null 2> "$W/ae"
+check "a list you imported isn't replaced by itself" not has "$W/ae" "updated" && [ "$(SNES_DATA_DIR="$AD" bash -c 'source "$1/lib/snes.sh"; snes_dat_version' _ "$T")" = 2099.01.01 ]
+au "$T/snes-dat.sh" update > "$W/ae" 2>&1
+check "... but update does" [ "$(SNES_DATA_DIR="$AD" bash -c 'source "$1/lib/snes.sh"; snes_dat_version' _ "$T")" = 2099.01.03 ]
 echo
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
