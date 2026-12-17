@@ -1,0 +1,23 @@
+# Where Curator gets emulators that ES-DE uses, and what they need set up.
+# One line per emulator and machine type, tab-separated:
+#
+#   NAME      ES-DE's emulator name (es_find_rules.xml, %EMULATOR_<NAME>%)
+#   ARCH      uname -m
+#   RELEASES  a "latest release" API URL answering GitHub/Gitea/Forgejo
+#             style JSON (tag_name, assets[].name/browser_download_url/size)
+#   APPIMAGE  regular expression picking the AppImage among the assets
+#   CHECK     how the download is checked, besides any sha256 digest or
+#             size the API gives: "-" or zsync:<regex> (the asset's .zsync
+#             file, whose SHA-1 line must match the download)
+#   FILES     files it needs from the system's Curator tool (tui.sh
+#             --system-files), as <kind>=<destination> separated by
+#             spaces; @DATA@ = ${XDG_DATA_HOME:-~/.local/share},
+#             @CONFIG@ = ${XDG_CONFIG_HOME:-~/.config}; "-" for none
+#   HOME      the emulator's home page
+#
+# The AppImage is saved in the app folder (~/Applications), where ES-DE's
+# find rules for these emulators look.
+EDEN	x86_64	https://git.eden-emu.dev/api/v1/repos/eden-emu/eden/releases/latest	^Eden-Linux-v[0-9][^-]*(-rc[0-9]+)?-amd64-clang-pgo\.AppImage$	zsync:^Eden-Linux-amd64-clang-pgo\.AppImage\.zsync$	prod.keys=@DATA@/eden/keys/prod.keys title.keys=@DATA@/eden/keys/title.keys	https://eden-emu.dev
+EDEN	aarch64	https://git.eden-emu.dev/api/v1/repos/eden-emu/eden/releases/latest	^Eden-Linux-v[0-9][^-]*(-rc[0-9]+)?-aarch64-clang-pgo\.AppImage$	zsync:^Eden-Linux-aarch64-clang-pgo\.AppImage\.zsync$	prod.keys=@DATA@/eden/keys/prod.keys title.keys=@DATA@/eden/keys/title.keys	https://eden-emu.dev
+RYUJINX	x86_64	https://git.ryujinx.app/api/v1/repos/ryubing/ryujinx/releases/latest	^ryujinx-[0-9][0-9.]*-x64\.AppImage$	-	prod.keys=@CONFIG@/Ryujinx/system/prod.keys title.keys=@CONFIG@/Ryujinx/system/title.keys	https://ryujinx.app
+RYUJINX	aarch64	https://git.ryujinx.app/api/v1/repos/ryubing/ryujinx/releases/latest	^ryujinx-[0-9][0-9.]*-arm64\.AppImage$	-	prod.keys=@CONFIG@/Ryujinx/system/prod.keys title.keys=@CONFIG@/Ryujinx/system/title.keys	https://ryujinx.app

@@ -115,7 +115,9 @@
 > use it through `tui.sh --playable <cache> <file>...`. With `-n` it
 > changes nothing and prints `ready<TAB><file>` or
 > `merge<TAB><bytes needed><TAB><cache subfolder>`, so the cache can make
-> room before a merge.
+> room before a merge. `tui.sh --system-files` tells the ES-DE tool
+> where the keys are (`prod.keys`, and `title.keys` next to it), so it can
+> set up Eden or Ryujinx with them.
 >
 > **switch-scan.sh** (Curator addition): lists every game file (NSP, NSZ,
 > XCI, XCZ) in a folder and its subfolders, grouped by game: each base

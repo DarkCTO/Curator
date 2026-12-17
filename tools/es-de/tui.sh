@@ -13,6 +13,9 @@
 #                without changing them (esde-roms.sh): a launcher that
 #                merges base, update and DLC on first start, or a link to
 #                the base game
+#   Emulators    each system's default emulator (from ES-DE's system list):
+#                downloaded from its own site and set up, e.g. Eden with the
+#                Switch keys; alternatives on request (esde-emulators.sh)
 #   Cache        the merged games: size limit (games played longest ago
 #                removed first), space-saving mode (one at a time), clear
 #                (esde-cache.sh)
@@ -40,6 +43,7 @@ tui_require
 if [ -n "${CURATOR_ROOT:-}" ]; then STANDALONE=0; TUI_BACKTITLE="Curator > ES-DE"
 else STANDALONE=1; TUI_BACKTITLE="ES-DE"; fi
 INSTALL_SH="$ESDE_TOOL_DIR/esde-install.sh"
+EMU_SH="$ESDE_TOOL_DIR/esde-emulators.sh"
 ROMS_SH="$ESDE_TOOL_DIR/esde-roms.sh"
 GAMELIST_SH="$ESDE_TOOL_DIR/esde-gamelist.sh"
 UNINSTALL_SH="$ESDE_TOOL_DIR/esde-uninstall.sh"
@@ -218,7 +222,7 @@ setup_screen() {
             app)  pick_setting_dir APP_DIR "App folder" "~/Applications"; [ -n "$APP_DIR" ] || APP_DIR="~/Applications"; save_settings ;;
             data) pick_setting_dir DATA_DIR "ES-DE data folder" "~/ES-DE" ;;
             rom)  pick_setting_dir ROM_DIR "ES-DE ROM folder" "ES-DE's setting, else ~/ROMs" ;;
-            logs) logs_menu "Logs" install roms prepare cache gamelist uninstall ;;
+            logs) logs_menu "Logs" install roms emulators prepare cache gamelist uninstall ;;
         esac
     done
 }
@@ -257,14 +261,16 @@ install_screen() {
     while true; do
         app="$(esde_appimage)"
         choice="$(tui_menu "Install" "ES-DE: $([ -n "$app" ] && tui_tilde "$app" || echo "not installed")
-Downloads the official AppImage from es-de.org (MD5-checked) into $(tui_tilde "$(esde_expand "$APP_DIR")")." \
+Downloads the official AppImage from es-de.org (MD5-checked) into $(tui_tilde "$(esde_expand "$APP_DIR")"), then the default emulator of each system you have games for (Emulators screen)." \
             "preview" ">> Preview: is there a newer ES-DE? (nothing is changed)" \
             "run"     ">> $([ -n "$app" ] && echo "Update" || echo "Install") ES-DE" \
             "emu"     "   Add an emulator AppImage (link it where ES-DE finds it)" \
             "logs"    "   Logs of past runs")" || return
         case "$choice" in
-            preview) show_preview "Install preview" "$INSTALL_SH" -n -d "$APP_DIR" ;;
-            run)     run_job "Install ES-DE" install "$INSTALL_SH" -d "$APP_DIR" ;;
+            preview) discover_systems; roms_args
+                     show_preview "Install preview" install_and_emulators -n ;;
+            run)     discover_systems; roms_args
+                     run_job "Install ES-DE" install install_and_emulators ;;
             emu)     add_emulator ;;
             logs)    logs_menu "Install logs" install ;;
         esac
@@ -335,7 +341,7 @@ roms_screen() {
             preview) show_preview "ROM folders preview" "$ROMS_SH" -n "${COMMON[@]}" "${margs[@]}" "${ROMS_ARGS[@]}" ;;
             run)
                 [ "${#ROMS_ARGS[@]}" -gt 0 ] || { tui_msg "ROM folders" "No system has a games folder yet."; continue; }
-                run_job "Make entries" roms "$ROMS_SH" "${COMMON[@]}" "${margs[@]}" "${ROMS_ARGS[@]}" ;;
+                run_job "Make entries" roms roms_and_emulators "${COMMON[@]}" "${margs[@]}" "${ROMS_ARGS[@]}" ;;
             prep)
                 for s in "${SYSTEMS[@]}"; do
                     ls "$(rom_dir)/$s/"*.sh >/dev/null 2>&1 || continue
@@ -353,8 +359,114 @@ The cache limit is $CACHE_LIMIT: if the games don't all fit, the ones prepared f
             unlink)
                 tui_yesno "Remove entries" "Remove Curator's entries from $(tui_tilde "$(rom_dir)")? Your games aren't touched." "Remove" "Cancel" || continue
                 run_job "Remove entries" roms "$ROMS_SH" -u "${COMMON[@]}" "${SYSTEMS[@]}" ;;
-            logs) logs_menu "ROM folder logs" roms prepare cache ;;
+            logs) logs_menu "ROM folder logs" roms emulators prepare cache ;;
             *) system_folder_menu "$choice" ;;
+        esac
+    done
+}
+
+# ---------------------------------------------------------------- Emulators
+
+# install_and_emulators [-n] - installs ES-DE, then the default emulator of
+# each system with games (ROMS_ARGS).
+install_and_emulators() {
+    local rc=0
+    "$INSTALL_SH" "$@" -d "$APP_DIR" || rc=1
+    if [ "${#ROMS_ARGS[@]}" -gt 0 ]; then
+        echo
+        "$EMU_SH" "$@" -d "$APP_DIR" -H "$(data_dir)" setup "${ROMS_ARGS[@]}" || rc=1
+    fi
+    return "$rc"
+}
+
+# roms_and_emulators <esde-roms.sh args> - makes the entries, then sets up
+# the default emulator of each system with games.
+roms_and_emulators() {
+    local rc=0
+    "$ROMS_SH" "$@" || rc=1
+    echo
+    "$EMU_SH" -d "$APP_DIR" -H "$(data_dir)" setup "${ROMS_ARGS[@]}" || rc=1
+    return "$rc"
+}
+
+emu_args() {   # EMU_ARGS: every system, with its games folder if it has one
+    local s d
+    EMU_ARGS=()
+    for s in "${SYSTEMS[@]}"; do
+        d="$(sys_folder "$s")"
+        if [ -n "$d" ]; then EMU_ARGS+=("$s=$(esde_expand "$d")"); else EMU_ARGS+=("$s"); fi
+    done
+}
+
+emulator_menu() {   # emulator_menu <system> <NAME> <label> <state> <path> <known> <default>
+    local sys="$1" name="$2" label="$3" state="$4" path="$5" known="$6" def="$7" choice
+    local arg="$sys"   # no folder: set it up whether or not it has games yet
+    local what
+    case "$state" in
+        curator) what="Downloaded by Curator: $(tui_tilde "$path")" ;;
+        found)   what="Installed (yours): $(tui_tilde "$path")" ;;
+        *)       what="Not installed.$([ "$known" = yes ] || echo " Curator doesn't know where to download it yet: install it yourself, or add its AppImage from the Install screen.")" ;;
+    esac
+    local -a items=()
+    case "$state:$known" in
+        missing:yes) items+=("setup" ">> Download the latest release and set it up") ;;
+        curator:*)   items+=("setup" ">> Update to the latest release; set up its files again") ;;
+        found:*)     items+=("setup" ">> Set up its files (e.g. keys) where it reads them") ;;
+    esac
+    [ "${#items[@]}" -gt 0 ] && items+=("preview" ">> Preview: what that would do (nothing is changed)")
+    [ "${#items[@]}" -gt 0 ] || { tui_msg "$label" "$what"; return; }
+    choice="$(tui_menu "$label" "$what
+$([ "$def" = yes ] && echo "ES-DE's default for $sys." || echo "An alternative for $sys: pick it for a game or the system in ES-DE (Alternative emulators).")" "${items[@]}")" || return
+    case "$choice" in
+        setup)   run_job "Set up $label" emulators "$EMU_SH" -d "$APP_DIR" -H "$(data_dir)" setup --emulator "$name" "$arg" ;;
+        preview) show_preview "Set up $label: preview" "$EMU_SH" -n -d "$APP_DIR" -H "$(data_dir)" setup --emulator "$name" "$arg" ;;
+    esac
+}
+
+emulators_screen() {
+    local choice state tmp line
+    local -a f
+    while true; do
+        discover_systems; emu_args; roms_args
+        tmp="$(mktemp)"
+        tui_info "Emulators
+
+Reading ES-DE's system list..."
+        "$EMU_SH" -d "$APP_DIR" -H "$(data_dir)" status --tsv "${EMU_ARGS[@]}" > "$tmp" 2>/dev/null
+        local -a items=()
+        declare -A row=()
+        while IFS= read -r line; do
+            IFS=$'\t' read -r -a f <<< "$line"
+            case "${f[0]}" in
+                SYSTEM) items+=("${f[1]}" "$(printf '%s  %s' "${f[1]}:" "$([ "${f[2]}" -lt 0 ] && echo "(no games folder)" || echo "${f[2]} game file(s)")")") ;;
+                EMU)
+                    row["${f[1]}:${f[2]}"]="$line"
+                    case "${f[4]}" in
+                        curator) state="downloaded by Curator" ;;
+                        found)   state="installed: $(tui_tilde "${f[5]}")" ;;
+                        *)       [ "${f[6]}" = yes ] && state="not installed (can be downloaded)" || state="not installed" ;;
+                    esac
+                    items+=("${f[1]}:${f[2]}" "  $([ "${f[7]}" = yes ] && echo "*" || echo " ") ${f[3]}: $state") ;;
+            esac
+        done < "$tmp"
+        rm -f "$tmp"
+        items+=("preview" ">> Preview: what Set up would do (nothing is changed)"
+                "setup"   ">> Set up the default emulator of each system with games"
+                "update"  ">> Update the emulators Curator downloaded"
+                "own"     "   Add your own emulator AppImage (link it where ES-DE finds it)"
+                "logs"    "   Logs of past runs")
+        choice="$(tui_menu "Emulators" "ES-DE starts each system's games in its default emulator (*), e.g. Eden for the Switch; the others are alternatives. Curator downloads the default for each system you have games for, from the emulator's own site, and sets it up (e.g. copies the Switch keys). Emulators you have already are used as they are." "${items[@]}")" || return
+        case "$choice" in
+            preview) show_preview "Emulators: preview" "$EMU_SH" -n -d "$APP_DIR" -H "$(data_dir)" setup "${ROMS_ARGS[@]}" ;;
+            setup)
+                [ "${#ROMS_ARGS[@]}" -gt 0 ] || { tui_msg "Emulators" "No system has a games folder yet (ROMs screen)."; continue; }
+                run_job "Set up emulators" emulators "$EMU_SH" -d "$APP_DIR" -H "$(data_dir)" setup "${ROMS_ARGS[@]}" ;;
+            update)  run_job "Update emulators" emulators "$EMU_SH" -d "$APP_DIR" -H "$(data_dir)" update ;;
+            own)     add_emulator ;;
+            logs)    logs_menu "Emulator logs" emulators install ;;
+            *:*)
+                IFS=$'\t' read -r -a f <<< "${row[$choice]}"
+                emulator_menu "${f[1]}" "${f[2]}" "${f[3]}" "${f[4]}" "${f[5]}" "${f[6]}" "${f[7]}" ;;
         esac
     done
 }
@@ -618,6 +730,7 @@ ES-DE: $([ -n "$app" ] && tui_tilde "$app" || echo "not installed")   ROM folder
             "Setup"     "App folder, ES-DE data folder, ROM folder, logs" \
             "Install"   "Install or update ES-DE; add emulator AppImages" \
             "ROMs"      "ROM folders: one entry per game, from your game folders" \
+            "Emulators" "Each system's default emulator: download, set up, update" \
             "Cache"     "Merged games: size limit, space-saving mode, clear" \
             "Gamelists" "Name games, link game folders, hide updates and DLC" \
             "Scrape"    "Game metadata and media from ScreenScraper (planned)" \
@@ -627,6 +740,7 @@ ES-DE: $([ -n "$app" ] && tui_tilde "$app" || echo "not installed")   ROM folder
             Setup)     setup_screen ;;
             Install)   install_screen ;;
             ROMs)      roms_screen ;;
+            Emulators) emulators_screen ;;
             Cache)     cache_screen ;;
             Gamelists) gamelists_screen ;;
             Scrape)    scrape_screen ;;

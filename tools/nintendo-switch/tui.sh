@@ -33,6 +33,9 @@
 #                                                  for a game (switch-playable.sh:
 #                                                  merged and cached if needed;
 #                                                  -n: what that would need)
+#   tui.sh --system-files                          the files emulators need,
+#                                                  "<kind><TAB><path>" lines:
+#                                                  prod.keys, title.keys
 # "curator-esde-system: switch" tells the ES-DE tool this tool's games are
 # ES-DE's switch system.
 #
@@ -1127,6 +1130,12 @@ case "${1:-}" in
     --games-dir)
         load_settings
         games_dir; echo
+        exit 0 ;;
+    --system-files)
+        load_settings
+        k="${KEYS_FILE/#\~/$HOME}"
+        [ -r "$k" ] && printf 'prod.keys\t%s\n' "$(readlink -f "$k")"
+        [ -r "$(dirname "$k")/title.keys" ] && printf 'title.keys\t%s\n' "$(readlink -f "$(dirname "$k")/title.keys")"
         exit 0 ;;
     --playable)
         shift

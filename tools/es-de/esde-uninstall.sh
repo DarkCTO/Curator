@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# esde-uninstall.sh - undoes what esde-install.sh and esde-roms.sh did.
+# esde-uninstall.sh - undoes what esde-install.sh, esde-roms.sh and
+# esde-emulators.sh did.
 #
 # Usage: esde-uninstall.sh [-n] [-H <ES-DE data dir>] [--purge [--backup <file>]]
 #
@@ -15,7 +16,9 @@
 #   - ES-DE's ROMDirectory setting goes back to what it was;
 #   - the ES-DE AppImage Curator downloaded is deleted;
 #   - emulator links Curator made are removed, and emulators it moved go
-#     back where they came from.
+#     back where they came from;
+#   - emulators Curator downloaded (esde-emulators.sh) are deleted, and the
+#     files it copied for them (e.g. Switch keys) too, unless changed since.
 # Something that changed since (a link repointed, a file replaced) is left
 # alone and reported.
 #
@@ -199,6 +202,32 @@ while IFS= read -r f; do
 done < <(rows appimage)
 
 echo "==> Emulators"
+while IFS=$'\t' read -r f name tag; do
+    [ -n "$f" ] || continue
+    if [ -f "$f" ] && [ ! -L "$f" ]; then
+        say "delete $(esde_tilde "$f") ($name $tag, downloaded by Curator)"
+        act rm -f "$f" "$f.part"
+    fi
+    forget emulator "$f"
+done < <(rows emulator)
+while IFS=$'\t' read -r f sum; do
+    [ -n "$f" ] || continue
+    if [ -f "$f" ] && [ "$(sha256sum "$f" | cut -d' ' -f1)" = "$sum" ]; then
+        say "delete $(esde_tilde "$f") (copied there by Curator; the original stays)"
+        if [ "$DRY" -eq 0 ]; then rm -f "$f"; rmdir "$(dirname "$f")" "$(dirname "$(dirname "$f")")" 2>/dev/null || true; fi
+    elif [ -e "$f" ]; then
+        keep "$(esde_tilde "$f") changed since Curator copied it"
+    fi
+    forget emufile "$f"
+done < <(rows emufile)
+while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    if [ -d "$d" ] && [ "$(basename "$d")" = es-de-resources ]; then
+        say "delete $(esde_tilde "$d") (ES-DE's system lists, as read by Curator)"
+        act rm -rf -- "$d"
+    fi
+    forget resources "$d"
+done < <(rows resources)
 while IFS=$'\t' read -r link src; do
     [ -n "$link" ] || continue
     if [ -L "$link" ] && [ "$(readlink -f "$link")" = "$(readlink -f "$src" 2>/dev/null || echo "$src")" ]; then

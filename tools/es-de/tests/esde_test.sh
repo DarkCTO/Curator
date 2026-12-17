@@ -362,6 +362,153 @@ check "unknown command fails" [ $? -ne 0 ]
 gl list "Bad/System" > /dev/null 2>&1
 check "bad system name fails" [ $? -ne 0 ]
 
+echo "== esde-emulators.sh"
+if command -v jq >/dev/null; then
+(
+    # its own home, so ES-DE's ~/... find rules only see what the tests put there
+    export HOME="$W/eh" XDG_DATA_HOME="$W/eh/data" XDG_CONFIG_HOME="$W/eh/cfg" XDG_CACHE_HOME="$W/eh/cache"
+    export ESDE_APPDATA_DIR="$W/eh/ES-DE" ESDE_RESOURCES_DIR="$W/eres" ESDE_EMULATORS_FILE="$W/emus.tsv" CURATOR_ROOT="$W/cur"
+    mkdir -p "$HOME" "$W/eres" "$W/api" "$W/keysrc" "$W/cur/tools/fake" "$W/fgames/sub" "$W/nogames"
+    cat > "$W/eres/es_systems.xml" <<EOF
+<?xml version="1.0"?>
+<systemList>
+    <system>
+        <name>fakesys</name>
+        <fullname>Fake System</fullname>
+        <path>%ROMPATH%/fakesys</path>
+        <extension>.fk .FK</extension>
+        <command label="Alpha (Standalone)">%EMULATOR_ALPHA% -f %ROM%</command>
+        <command label="Beta &amp; Co">%EMULATOR_BETA% %ROM%</command>
+        <command label="Gamma">%EMULATOR_GAMMA% %ROM%</command>
+    </system>
+</systemList>
+EOF
+    cat > "$W/eres/es_find_rules.xml" <<EOF
+<?xml version="1.0"?>
+<ruleList>
+    <emulator name="ALPHA">
+        <rule type="systempath">
+            <entry>curator-test-no-such-alpha</entry>
+        </rule>
+        <rule type="staticpath">
+            <entry>~/Applications/Alpha*.AppImage</entry>
+        </rule>
+    </emulator>
+    <emulator name="BETA">
+        <rule type="staticpath">
+            <entry>~/Applications/Beta*.AppImage</entry>
+        </rule>
+    </emulator>
+    <emulator name="GAMMA">
+        <rule type="staticpath">
+            <entry>~/Applications/Gamma*.AppImage</entry>
+        </rule>
+    </emulator>
+</ruleList>
+EOF
+    printf '#!/usr/bin/env bash\n# curator-tool-games: yes\n# curator-esde-system: fakesys\n[ "$1" = --system-files ] && printf "key.bin\\t%%s\\n" "%s"\n' "$W/keysrc/key.bin" > "$W/cur/tools/fake/tui.sh"
+    printf 'secret key' > "$W/keysrc/key.bin"
+    touch "$W/fgames/a.fk" "$W/fgames/sub/b.FK" "$W/fgames/readme.txt" "$W/nogames/readme.txt"
+    A="$(uname -m)"
+    printf 'ALPHA\t%s\tfile://%s/api/alpha.json\t^Alpha-v[0-9.]+-x\\.AppImage$\tzsync:^Alpha\\.zsync$\tkey.bin=@DATA@/alpha/keys/key.bin\thttps://example.org\n' "$A" "$W" > "$W/emus.tsv"
+    printf 'BETA\t%s\tfile://%s/api/beta.json\t^Beta-.*\\.AppImage$\t-\t-\thttps://example.org\n' "$A" "$W" >> "$W/emus.tsv"
+    mkalpha() {   # mkalpha <version> [<sha1 to claim>]
+        printf 'alpha emulator %s' "$1" > "$W/api/Alpha-v$1-x.AppImage"
+        local sha="${2:-$(sha1sum "$W/api/Alpha-v$1-x.AppImage" | cut -d' ' -f1)}"
+        printf 'zsync: 0.6.2\nFilename: Alpha-v%s-x.AppImage\nLength: %s\nSHA-1: %s\n\n\001\002binary' "$1" "$(stat -c %s "$W/api/Alpha-v$1-x.AppImage")" "$sha" > "$W/api/Alpha.zsync"
+        cat > "$W/api/alpha.json" <<EOF
+{"tag_name": "v$1", "assets": [
+ {"name": "Alpha-v$1-y.AppImage", "browser_download_url": "file://$W/api/none", "size": 0},
+ {"name": "Alpha-v$1-x.AppImage", "browser_download_url": "file://$W/api/Alpha-v$1-x.AppImage", "size": 0},
+ {"name": "Alpha.zsync", "browser_download_url": "file://$W/api/Alpha.zsync", "size": 0}]}
+EOF
+    }
+    mkbeta() {   # mkbeta <sha256 to claim>
+        printf 'beta emulator' > "$W/api/Beta-1-x.AppImage"
+        cat > "$W/api/beta.json" <<EOF
+{"tag_name": "1", "assets": [{"name": "Beta-1-x.AppImage", "browser_download_url": "file://$W/api/Beta-1-x.AppImage", "size": 13, "digest": "sha256:$1"}]}
+EOF
+    }
+    em() { "$T/esde-emulators.sh" "$@"; }
+    AP="$HOME/Applications"
+    mkalpha 1.0
+    em status --tsv fakesys="$W/fgames" > "$W/o"
+    check "status: games counted by ES-DE's extensions" [ "$(grep ^SYSTEM "$W/o" | cut -f3)" = 2 ]
+    check "status: ES-DE's first command is the default" [ "$(grep ^SYSTEM "$W/o" | cut -f4)" = ALPHA ]
+    check "status: missing, downloadable default" grep -q $'^EMU\tfakesys\tALPHA\tAlpha (Standalone)\tmissing\t-\tyes\tyes$' "$W/o"
+    check "status: alternative with an unknown source" grep -q $'^EMU\tfakesys\tGAMMA\tGamma\tmissing\t-\tno\tno$' "$W/o"
+    check "status: labels unescaped" grep -q $'\tBeta & Co\t' "$W/o"
+    em setup fakesys="$W/nogames" > "$W/o" 2>&1
+    check "setup: a system without games is skipped" has "$W/o" "no games in"
+    check "setup: ... and nothing downloaded" [ ! -e "$AP" ]
+    em -n setup fakesys="$W/fgames" > "$W/o" 2>&1
+    check "setup dry run: says it would download" has "$W/o" "would: download file://$W/api/Alpha-v1.0-x.AppImage"
+    check "setup dry run: nothing written" [ ! -e "$AP" ] && [ ! -e "$XDG_DATA_HOME/alpha" ]
+    em setup fakesys="$W/fgames" > "$W/o" 2>&1
+    check "setup: exits 0" [ $? -eq 0 ]
+    check "setup: this machine's AppImage downloaded" cmp -s "$AP/Alpha-v1.0-x.AppImage" "$W/api/Alpha-v1.0-x.AppImage"
+    check "setup: executable" [ -x "$AP/Alpha-v1.0-x.AppImage" ]
+    check "setup: checked against the .zsync SHA-1 and length" has "$W/o" "checked: SHA-1 size"
+    check "setup: the tool's files copied where it reads them" cmp -s "$XDG_DATA_HOME/alpha/keys/key.bin" "$W/keysrc/key.bin"
+    check "setup: copied files are private" [ "$(stat -c %a "$XDG_DATA_HOME/alpha/keys/key.bin")" = 600 ]
+    check "setup: recorded" grep -q $'^emulator\t'"$AP/Alpha-v1.0-x.AppImage"$'\tALPHA\tv1.0$' "$(esde_manifest)"
+    em status --tsv fakesys > "$W/o"
+    check "status: now installed by Curator" grep -q $'\tALPHA\tAlpha (Standalone)\tcurator\t' "$W/o"
+    em setup fakesys > "$W/o" 2>&1
+    check "setup again: up to date" has "$W/o" "Up to date"
+    mkalpha 1.1
+    em update > "$W/o" 2>&1
+    check "update: newer release downloaded" [ -x "$AP/Alpha-v1.1-x.AppImage" ]
+    check "update: older copy deleted" [ ! -e "$AP/Alpha-v1.0-x.AppImage" ]
+    check "update: only the newest recorded" [ "$(grep -c '^emulator' "$(esde_manifest)")" -eq 1 ]
+    mkalpha 1.2 0000000000000000000000000000000000000000
+    em update > "$W/o" 2>&1
+    check "bad SHA-1: fails" [ $? -ne 0 ]
+    check "bad SHA-1: says so" has "$W/o" "SHA-1 mismatch"
+    check "bad SHA-1: old copy kept, nothing partial" [ -x "$AP/Alpha-v1.1-x.AppImage" ] && [ ! -e "$AP/Alpha-v1.2-x.AppImage" ] && [ ! -e "$AP/Alpha-v1.2-x.AppImage.part" ]
+    mkalpha 1.1
+    rm "$W/api/Alpha.zsync"
+    em update > "$W/o" 2>&1
+    check "no checksum to be had: not downloaded" has "$W/o" "can't be checked"
+    mkalpha 1.1
+    mkbeta 0000000000000000000000000000000000000000000000000000000000000000
+    em setup --emulator beta fakesys > "$W/o" 2>&1
+    check "bad SHA-256 digest: refused" has "$W/o" "SHA-256 mismatch" && [ ! -e "$AP/Beta-1-x.AppImage" ]
+    mkbeta "$(printf 'beta emulator' | sha256sum | cut -d' ' -f1)"
+    em setup --emulator beta fakesys > "$W/o" 2>&1
+    check "an alternative on request, checked by digest and size" has "$W/o" "checked: SHA-256 size" && [ -x "$AP/Beta-1-x.AppImage" ]
+    em setup --emulator gamma fakesys > "$W/o" 2>&1
+    check "an emulator without a known source: install it yourself" [ $? -ne 0 ] && has "$W/o" "install it yourself"
+    em setup --emulator delta fakesys > "$W/o" 2>&1
+    check "an emulator ES-DE doesn't run for the system: refused" has "$W/o" "doesn't run DELTA"
+    printf 'my own key' > "$W/eh/mine"; cp "$W/eh/mine" "$XDG_DATA_HOME/alpha/keys/key.bin"
+    em setup fakesys > "$W/o" 2>&1
+    check "your own copy of a file is kept" has "$W/o" "kept your own" && cmp -s "$W/eh/mine" "$XDG_DATA_HOME/alpha/keys/key.bin"
+    "$T/esde-uninstall.sh" -f > "$W/o" 2>&1
+    check "uninstall: downloaded emulators deleted" [ ! -e "$AP/Alpha-v1.1-x.AppImage" ] && [ ! -e "$AP/Beta-1-x.AppImage" ]
+    check "uninstall: a copied file you changed is kept" [ -f "$XDG_DATA_HOME/alpha/keys/key.bin" ] && has "$W/o" "changed since Curator copied it"
+    rm "$XDG_DATA_HOME/alpha/keys/key.bin"
+    em setup fakesys > /dev/null 2>&1
+    "$T/esde-uninstall.sh" -f > "$W/o" 2>&1
+    check "uninstall: files Curator copied deleted" [ ! -e "$XDG_DATA_HOME/alpha/keys/key.bin" ]
+    check "uninstall: the originals stay" [ -f "$W/keysrc/key.bin" ]
+    mkdir -p "$AP"; printf 'mine' > "$AP/Alpha-own.AppImage"; chmod +x "$AP/Alpha-own.AppImage"
+    em setup fakesys > "$W/o" 2>&1
+    check "your own emulator is used as it is" has "$W/o" "yours: used as it is" && [ "$(ls "$AP")" = Alpha-own.AppImage ]
+    check "... and still set up" [ -f "$XDG_DATA_HOME/alpha/keys/key.bin" ]
+    mkdir -p "$ESDE_APPDATA_DIR/custom_systems"
+    sed 's/%EMULATOR_ALPHA% -f %ROM%/%EMULATOR_GAMMA% %ROM%/; s/Alpha (Standalone)/My Gamma/' "$W/eres/es_systems.xml" > "$ESDE_APPDATA_DIR/custom_systems/es_systems.xml"
+    em status --tsv fakesys > "$W/o"
+    check "your own custom system's default wins, like in ES-DE" [ "$(grep ^SYSTEM "$W/o" | cut -f4)" = GAMMA ]
+    "$T/esde-uninstall.sh" -f > /dev/null 2>&1
+    check "uninstall: your own emulator stays" [ -f "$AP/Alpha-own.AppImage" ]
+    echo "$PASS $FAIL" > "$W/counts"
+)
+read -r PASS FAIL < "$W/counts"
+else
+    echo "  (skipped: needs jq)"
+fi
+
 echo "== esde-uninstall.sh"
 M="$XDG_CONFIG_HOME/curator/es-de-installed.tsv"
 rm -f "$M"

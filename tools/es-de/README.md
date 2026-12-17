@@ -16,6 +16,7 @@ systems from Curator's game tools (see "Systems" below).
 | `esde-install.sh` | Downloads the latest ES-DE AppImage (from ES-DE's own `latest_release.json`, MD5-checked) into `~/Applications`, leaving an up-to-date copy alone. `--emulator <AppImage>` links an emulator there (or `--move`s it) so ES-DE's emulator search finds it, e.g. `Eden*.AppImage` for the Switch. |
 | `esde-roms.sh` | Gives ES-DE one entry per game: `esde-roms.sh switch=~/Games/Switch` fills `~/ROMs/switch` with a launcher per game (merge mode) or a link to each base game (`-m base`), and saves the ROM folder as ES-DE's `ROMDirectory` setting. Your games folder isn't changed. See "One entry per game" below. `-u <system>` removes the entries. |
 | `esde-launch.sh` | What a launcher runs: gets the game's playable file from its Curator tool (merging it on first start) and starts the emulator. `--prepare` only makes the playable file. |
+| `esde-emulators.sh` | Sets up each system's default emulator, as ES-DE's own system list says (e.g. Eden for the Switch): `setup switch=~/Games/Switch` downloads the latest release from the emulator's site if you don't have it, checks it, and copies the files it needs (the Switch keys). `--emulator RYUJINX` sets up an alternative instead; `status` shows what's installed; `update` updates the emulators it downloaded. See "Emulators" below. |
 | `esde-cache.sh` | Keeps the merged games cache in check: `status` lists each merged game with its size and when it was last played; `clear [<system>/<id>...]` removes some or all; `fit <bytes>` makes room before a merge (the launchers run it), following the size limit or space-saving mode. See "The cache" below. |
 | `esde-uninstall.sh` | Undoes what the two scripts above did, from their record of it: removes the ROM folder links, the ROM folder if Curator created it (once only ES-DE's own leftovers are in it), the ES-DE AppImage it downloaded and the emulator links it made, moves emulators it moved back, and puts ES-DE's `ROMDirectory` back. Keeps ES-DE's data folder unless `--purge` (with `--backup <file.tar.gz>` to archive it first). |
 | `esde-gamelist.sh` | Manages `~/ES-DE/gamelists/<system>/gamelist.xml`. `sync` fills it from a Curator scan (below); `list`, `clean` (drop entries for files that are gone) and `set <path> <tag> [<value>]` (rename, hide, favorite...). |
@@ -79,6 +80,46 @@ then `Eden*.AppImage` / `*yujinx*.AppImage` in `~/Applications`,
 `~/AppImages`, `~/.local/share/applications`, `~/.local/bin`, `~/bin`, then
 Flatpak. Launch messages go to `<cache>/switch/launch.log`.
 
+### Emulators
+
+ES-DE picks an emulator for each system: the first command for that system
+in its `es_systems.xml` is the default (Eden for the Switch), and the others
+are alternatives you can choose in ES-DE (Ryujinx). Curator reads that list
+from the ES-DE you have installed, so the defaults always match your version
+(without ES-DE installed, it downloads the list from ES-DE's sources for the
+latest release). A system of your own in `custom_systems/es_systems.xml`
+wins, just as it does in ES-DE.
+
+For each system you have games for (files with ES-DE's extensions for it in
+its games folder), `esde-emulators.sh setup`:
+
+1. looks for the default emulator the way ES-DE does (`es_find_rules.xml`:
+   programs on `PATH`, `~/Applications/Eden*.AppImage`, Flatpak...). If you
+   already have it, yours is used as it is and never replaced;
+2. otherwise downloads the latest release's AppImage from the emulator's own
+   site (`emulators.tsv`: Eden from git.eden-emu.dev, Ryujinx from
+   git.ryujinx.app) into `~/Applications`, where ES-DE finds it. The download
+   is checked against what the release publishes (Eden: the SHA-1 and
+   length in its `.zsync` file; Ryujinx: the size; a SHA-256 digest when
+   there is one). If a check that should be possible can't be made, it
+   isn't installed;
+3. copies the files the emulator needs from the system's Curator tool
+   (`tui.sh --system-files`): the Switch tool's `prod.keys` and
+   `title.keys` go to `~/.local/share/eden/keys/` or
+   `~/.config/Ryujinx/system/`. A file of your own already there is kept.
+
+The menu does this by itself after installing ES-DE and after making the ROM
+entries, and has an Emulators screen showing each system's default (*) and
+alternatives, to add an alternative (e.g. Ryujinx), update, or preview.
+`update` replaces only the emulators Curator downloaded, when a newer
+release is out. Uninstalling deletes those, and the files it copied unless
+you've changed them since.
+
+Emulators that Curator doesn't know where to download yet (RetroArch, the
+default for most other systems, among them) are reported with the folders
+ES-DE looks in, so you can install them yourself. Firmware isn't installed:
+it isn't freely downloadable.
+
 ### The cache
 
 Merged games are full copies, so the cache can grow as big as your
@@ -129,12 +170,14 @@ decompress them with the Switch tool to include them.
 ## Systems
 
 A Curator game tool tells this tool which ES-DE system its games are by a
-header line in its `tui.sh`, and answers two calls:
+header line in its `tui.sh`, and answers these calls:
 
 ```
 # curator-esde-system: switch
 tui.sh --games-dir     # prints the tool's games folder
 tui.sh --scan <dir>    # Curator's scan format (see Curator's README)
+tui.sh --playable [-n] <cache> <file>...   # one bootable file for a game
+tui.sh --system-files  # "<kind><TAB><path>" lines: files emulators need
 ```
 
 `tools/nintendo-switch` provides `switch`. Each system's folder can also be
@@ -148,6 +191,7 @@ set in this tool's ROM folders screen.
 - ES-DE's data folder is `~/ES-DE` (or `$ESDE_APPDATA_DIR`): this tool
   writes only `settings/es_settings.xml` (the `ROMDirectory` line; other
   settings are kept) and `gamelists/`.
+- ES-DE's system lists as Curator read them: `~/.cache/curator/es-de-resources/`.
 - Logs: `tools/es-de/logs/` (git-ignored).
 
 Needs `curl` and `jq` to install, `xmllint` (libxml2) is used when present
