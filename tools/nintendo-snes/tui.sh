@@ -135,11 +135,13 @@ game_menu() {   # game_menu <id> <name> <summary> <file>...
     shift 3
     local -a files=("$@") items=()
     while true; do
-        items=("check" "Check: cartridge header, chips, checksums, No-Intro match" "rename" "Rename to the No-Intro name")
+        items=(); tui_game_items items   # Curator's (Play...), first
+        items+=("check" "Check: cartridge header, chips, checksums, No-Intro match" "rename" "Rename to the No-Intro name")
         for f in "${files[@]}"; do items+=("$f" "  $(basename "$f")"); done
         choice="$(tui_menu "$name" "$summary
 $(dat_label)" "${items[@]}")" || return 0
         case "$choice" in
+            @*)     tui_game_pick "$choice" && { GAME_PICKED=1; return 0; } ;;
             check)  show_preview "$name: check" "$CHECK_SH" "${files[@]}" ;;
             rename)
                 show_preview "$name: rename preview" "$RENAME_SH" -n "${files[@]}"
@@ -240,6 +242,7 @@ case "${1:-}" in
         tui_require; load_settings
         [ "$STANDALONE" -eq 0 ] && TUI_BACKTITLE="Curator > Games"
         game_menu "$@"
+        [ "${GAME_PICKED:-0}" -eq 1 ] && exit 20   # one of Curator's items (Play)
         [ "$STANDALONE" -eq 1 ] && clear
         [ "$LIB_CHANGED" -eq 1 ] && exit 10
         exit 0 ;;

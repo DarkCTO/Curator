@@ -118,11 +118,14 @@ game_menu() {   # game_menu <id> <name> <summary> <file>...
     GAME_ID="$1"; local name="$2" summary="$3" choice f; shift 3
     f="$1"
     while true; do
+        local -a items=()
+        tui_game_items items   # Curator's (Play...), first
+        items+=("details" "Details: size, date, system$([[ "${f,,}" == *.zip ]] && echo ", what the zip holds")"
+                "hashes"  "Checksums: CRC32, MD5, SHA-1, SHA-256")
         choice="$(tui_menu "$name" "$summary
-$(tui_tilde "$f")" \
-            "details" "Details: size, date, system$([[ "${f,,}" == *.zip ]] && echo ", what the zip holds")" \
-            "hashes"  "Checksums: CRC32, MD5, SHA-1, SHA-256")" || return 0
+$(tui_tilde "$f")" "${items[@]}")" || return 0
         case "$choice" in
+            @*)      tui_game_pick "$choice" && { GAME_PICKED=1; return 0; } ;;
             details) show_text "$name: details" file_details "$f" ;;
             hashes)  tui_info "Reading $(basename "$f")..."; show_text "$name: checksums" file_hashes "$f" ;;
         esac
@@ -230,6 +233,7 @@ case "${1:-}" in
         tui_require; load_settings
         [ "$STANDALONE" -eq 0 ] && TUI_BACKTITLE="Curator > Games"
         game_menu "$@"
+        [ "${GAME_PICKED:-0}" -eq 1 ] && exit 20   # one of Curator's items (Play)
         [ "$STANDALONE" -eq 1 ] && clear
         exit 0 ;;
 esac

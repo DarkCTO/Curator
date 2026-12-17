@@ -33,9 +33,9 @@ them as their default folders; each tool can still be pointed elsewhere in
 its own Setup.
 
 **Games** uses the games folder (it asks for one if it isn't set), runs every tool's scan over it and its
-subfolders, and lists every game it found, by title. Each system's games are expected in a subfolder named after its ES-DE system (the `<name>` in ES-DE's `es_systems.xml`, any case, e.g. `ROMS/switch`, `ROMS/nes`, `ROMS/psx`): each tool scans just its own subfolder, ES-DE gets each one as that system, and systems without a Curator tool of their own are found that way too (Other systems). Pick a game to
-**play** it, or to get its files and the operations its tool offers for
-the whole game (for Switch: check, merge, group, ungroup); pick a file for
+subfolders, and lists every game it found, by title. Each system's games are expected in a subfolder named after its ES-DE system (the `<name>` in ES-DE's `es_systems.xml`, any case, e.g. `ROMS/switch`, `ROMS/nes`, `ROMS/psx`): each tool scans just its own subfolder, ES-DE gets each one as that system, and systems without a Curator tool of their own are found that way too (Other systems). Pick a game for one
+menu with **Play** at the top, then its files and the operations its tool
+offers for the whole game (for Switch: check, merge, group, ungroup); pick a file for
 the per-file ones (check, components such as each NCA, compress, decrypt,
 split...).
 
@@ -74,7 +74,12 @@ non-interactive calls:
   The Switch tool runs `switch-scan.sh --curator` for this.
 - `tui.sh --game <id> <name> <summary> <file>...`: the tool's own menu
   for that game. Exit status 10 means files were moved or created, and
-  Curator scans again.
+  Curator scans again. Curator's own items for the game (Play...) come in
+  `CURATOR_GAME_ITEMS` (`key<TAB>label` lines, keys starting with `@`): the
+  tool shows them first (`tui_game_items items` from `lib/tui.sh`). When one
+  is picked, it writes the key to the file in `CURATOR_GAME_PICK`
+  (`tui_game_pick "$choice"`) and exits with status 20. Curator acts on it
+  and opens the game menu again.
 
 A game's ES-DE system comes from its tool's `# curator-esde-system: <system>`
 header. A tool covering many systems says `# curator-esde-generic: yes`, and

@@ -191,48 +191,49 @@ play_game() {
     [ "$rc" -eq 0 ] || tui_pause "Press Enter to go back..."
 }
 
-# game_screen <i> - Play (when a tool can start it) or the game tool's menu
+# game_screen <i> - the game tool's menu for game i, with Play items at the
+# top when a tool can start the game (the tool shows them through
+# CURATOR_GAME_ITEMS and exits 20 with the one picked in CURATOR_GAME_PICK)
 game_screen() {
-    local i="$1" sys player list used ready choice rc n label state note
+    local i="$1" sys player list used ready rc key n label state note pick tool
     local -a files=()
     mapfile -t files <<< "${G_FILES[i]}"
+    tool="$CURATOR_ROOT/tools/${G_TOOL[i]}/tui.sh"
     sys="$(game_system "$i")"; player="$(player_tool)" || player=""
-    if [ -z "$sys" ] || [ -z "$player" ]; then
-        TUI_BACKTITLE="Curator > Games" bash "$CURATOR_ROOT/tools/${G_TOOL[i]}/tui.sh" --game \
-            "${G_ID[i]}" "${G_NAME[i]}" "${G_SUM[i]}" "${files[@]}"
-        [ "$?" -eq 10 ] && games_scan   # the tool moved or made files
-        return
-    fi
     while true; do
+        local extra=""
+        if [ -n "$sys" ] && [ -n "$player" ]; then
+            list="$(bash "$player" --play --list "$sys" 2>/dev/null)"
+            used="$(awk -F'\t' '$4 ~ /^\*/ { print $2; exit }' <<< "$list")"
+            ready="$(awk -F'\t' '$3 == "ready"' <<< "$list" | wc -l)"
+            if [ -n "$used" ]; then extra="@play"$'\t'"Play with $used"
+            else extra="@play"$'\t'"Play: no emulator for it yet (Frontends > ES-DE > Emulators)"; fi
+            [ "$ready" -gt 1 ] && extra+=$'\n'"@other"$'\t'"Play with another emulator"
+        fi
+        pick="$(mktemp)"
+        TUI_BACKTITLE="Curator > Games" CURATOR_GAME_ITEMS="$extra" CURATOR_GAME_PICK="$pick" \
+            bash "$tool" --game "${G_ID[i]}" "${G_NAME[i]}" "${G_SUM[i]}" "${files[@]}"
+        rc=$?
+        key="$(head -n1 "$pick" 2>/dev/null)"; rm -f "$pick"
+        case "$rc" in
+            10) games_scan; return ;;   # the tool moved or made files
+            20) ;;                      # one of the Play items
+            *)  return ;;
+        esac
         TUI_BACKTITLE="Curator > Games"
-        list="$(bash "$player" --play --list "$sys" 2>/dev/null)"
-        used="$(awk -F'\t' '$4 ~ /^\*/ { print $2; exit }' <<< "$list")"
-        ready="$(awk -F'\t' '$3 == "ready"' <<< "$list" | wc -l)"
-        local -a items=()
-        if [ -n "$used" ]; then items+=("play" "Play with $used")
-        else items+=("play" "Play: no emulator for it yet (set one up in Frontends > ES-DE > Emulators)"); fi
-        [ "$ready" -gt 1 ] && items+=("other" "Play with another emulator")
-        items+=("tool" "${G_TNAME[i]}: files, check and more")
-        choice="$(tui_menu "${G_NAME[i]}" "${G_SUM[i]}" "${items[@]}")" || return
-        case "$choice" in
-            play)
+        case "$key" in
+            @play)
                 if [ -z "$used" ]; then
                     tui_msg "${G_NAME[i]}" "No emulator that ES-DE uses for $sys is installed yet.
 
 Curator > Frontends > ES-DE > Emulators sets up its default one."
                 else play_game "$i"; fi ;;
-            other)
+            @other)
                 local -a emus=()
                 while IFS=$'\t' read -r n label state note; do
                     [ "$state" = ready ] && emus+=("$n" "$label${note:+  ($(sed 's/^\*//' <<< "$note"))}")
                 done <<< "$list"
-                n="$(tui_menu "${G_NAME[i]}: play with" "The emulators ES-DE can use for $sys that are installed:" "${emus[@]}")" || continue
-                play_game "$i" "$n" ;;
-            tool)
-                TUI_BACKTITLE="Curator > Games" bash "$CURATOR_ROOT/tools/${G_TOOL[i]}/tui.sh" --game \
-                    "${G_ID[i]}" "${G_NAME[i]}" "${G_SUM[i]}" "${files[@]}"
-                rc=$?
-                [ "$rc" -eq 10 ] && { games_scan; return; } ;;   # the tool moved or made files
+                n="$(tui_menu "${G_NAME[i]}: play with" "The emulators ES-DE can use for $sys that are installed:" "${emus[@]}")" && play_game "$i" "$n" ;;
         esac
     done
 }

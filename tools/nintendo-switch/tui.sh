@@ -1026,6 +1026,7 @@ game_menu() {
     TUI_BACKTITLE="$bt > ${name% \[*}"
     while true; do
         local -a items=()
+        tui_game_items items   # Curator's (Play...), first
         for (( i = 0; i < ${#files[@]}; i++ )); do
             f="${files[i]}"
             [ -f "$f" ] || continue
@@ -1039,6 +1040,7 @@ game_menu() {
 Pick a file for its details and operations, or an operation for the whole game." "${items[@]}")" || break
         job_args
         case "$choice" in
+            @*)      tui_game_pick "$choice" && { GAME_PICKED=1; break; } ;;
             check)   show_report "Check: $name" "$CHECK_SH" "${JOB_ARGS[@]}" "${files[@]}" ;;
             merge)   game_merge "${files[@]}" ;;
             group)
@@ -1244,6 +1246,7 @@ case "${1:-}" in
             [ "$kind" = FILE ] && [ "$gid" = "$id" ] && LIB_FSUM[$path]="$fsum"
         done < <("$SCAN_SH" --curator --no-names "${JOB_ARGS[@]}" "$@" 2>/dev/null)
         game_menu "$id" "$name" "$summary" "$@"
+        [ "${GAME_PICKED:-0}" -eq 1 ] && exit 20   # one of Curator's items (Play)
         [ "$STANDALONE" -eq 1 ] && clear
         [ "$LIB_CHANGED" -eq 1 ] && exit 10
         exit 0 ;;

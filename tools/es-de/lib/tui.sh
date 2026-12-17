@@ -190,3 +190,22 @@ tui_pick_file() {
             && { printf '%s\n' "$typed"; return 0; }
     done
 }
+
+# Curator's Games screen puts its own items (Play...) at the top of a
+# tool's game menu (tui.sh --game): CURATOR_GAME_ITEMS holds "key<TAB>label"
+# lines (keys start with @) and CURATOR_GAME_PICK a file.
+# tui_game_items <array name> - adds those items to the array.
+# tui_game_pick <choice> - for one of them: writes it to that file and
+# succeeds; the tool then exits with status 20 so Curator acts on it (and
+# opens the game menu again).
+tui_game_items() {
+    local -n _tgi_items="$1"
+    local k l
+    [ -n "${CURATOR_GAME_ITEMS:-}" ] || return 0
+    while IFS=$'\t' read -r k l; do [[ "$k" == @* ]] && _tgi_items+=("$k" "$l"); done <<< "$CURATOR_GAME_ITEMS"
+    return 0
+}
+tui_game_pick() {
+    [[ "$1" == @* ]] && [ -n "${CURATOR_GAME_PICK:-}" ] || return 1
+    printf '%s\n' "$1" > "$CURATOR_GAME_PICK"
+}
