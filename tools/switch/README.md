@@ -107,6 +107,74 @@
 > `tests/ncz_roundtrip.sh`). Checked on Mario Kart 8 Deluxe (base, update,
 > DLC, merged), both formats: every file comes back byte-identical.
 >
+> **switch-scan.sh** (Curator addition): lists every game file (NSP, NSZ,
+> XCI, XCZ) in a folder and its subfolders, grouped by game: each base
+> game with its updates and DLC, whatever folders they're in. Titles come
+> from each file's Meta NCAs, never from file names, so renamed and merged
+> files group correctly (a merged file is listed with all its titles; a
+> multi-game cartridge appears under each game). Game names, publishers
+> and display versions come from the Control NCA's NACP when the file
+> holds it. Output: a grouped list, `--tsv` (one `TITLE` line per title per
+> file, `FILE` and `ERROR` lines) or `--curator` (`GROUP`/`FILE` lines for
+> Curator's Games screen). `--no-names` skips the NACPs; `--shallow`
+> doesn't look in subfolders.
+>
+> **switch-check.sh** (Curator addition): everything inside one file,
+> inspired by [NxFileViewer](https://github.com/Myster-Tee/NxFileViewer)
+> and reimplemented (it isn't used): for an XCI the card size, package ID,
+> trimmed/full/truncated image, root header hash, firmware on the card and
+> partitions; every title (type, version, name and publisher per
+> language, display version, required firmware, update or base title ID,
+> its content records and whether each is present); every ticket (key
+> generation, common or personalized, title key present); and every NCA
+> (content type, distribution, title ID, SDK version, key generation,
+> title key or key-area encryption, whether your keys have what it needs,
+> NCZ compression ratio, and each section: RomFS or PartitionFS, hash and
+> encryption type, BKTR/sparse/compressed, `--compat` record, fs header
+> hash, and the files inside). Problems are listed at the end and set the
+> exit status to 2: missing contents, missing tickets or keys,
+> personalized tickets, damaged headers, size mismatches, a truncated
+> image. Options: `-V` (SHA-256 of every NCA against its name and its
+> content record; NCZs are decompressed on the fly), `--files` (list RomFS
+> files too; PartitionFS sections and Control NCAs are always listed),
+> `-c <entry>` (one entry only), `--components` (machine-readable entry
+> list). Nothing is extracted: only the headers and the bytes needed are
+> read, so a full report on a 7 GB game takes well under a second with
+> smtool. Update RomFS sections (BKTR) can't be listed on their own (they
+> patch the base game), and nor can compressed or sparse sections.
+>
+> Both scripts share `lib/check_ops.sh`. The only decrypting is done by two
+> ops with the usual two paths: smtool's new `nca-header` (the NCA header
+> in the clear) and `nca-read` (a byte range of one fs section in the
+> clear), or `ncz_nca_header`/`ncz_nca_read` in `lib/ncz.sh` with
+> `--pure-bash`. Everything else is shared code, so both paths give the
+> same output. RomFS directory tables are walked with awk: bash copies a
+> whole variable on every substring, which made a 4,669-file listing take
+> 15 s instead of 0.1 s.
+>
+> **switch-group.sh / switch-ungroup.sh** (Curator additions): group moves
+> every game file directly in a folder into `<Game name> [<base title
+> ID>]/` (base, updates and DLC together), reusing a folder that already
+> ends in that title ID; ungroup moves the game files of such folders back
+> up and removes each folder once empty. Either reverses the other
+> exactly. Both accept a folder, and group also accepts single files
+> (moved into a game folder next to them) while ungroup also accepts one
+> game folder. Nothing is ever overwritten; files holding several games,
+> unreadable files and non-game files stay where they are. Characters that
+> aren't allowed in file names on common file systems are replaced (`:`
+> becomes ` -`). `-n` is a dry run. Ungroup reads no files and needs no
+> keys.
+>
+> `tests/check_test.sh` builds a synthetic library at runtime (a game with
+> a Program NCA and a Control NCA holding a NACP, its update and DLC, a
+> merged file, a second game missing a content, a two-game file, an XCI),
+> tests the two ops against known plaintext (standard and title-key
+> crypto, unaligned ranges, BKTR refused, a decrypted NCA), checks the
+> reports, scans and a group/ungroup round trip, and that both paths give
+> identical output. Checked on Mario Kart 8 Deluxe (base, update, DLC):
+> correct names, versions and contents, identical reports from both
+> paths, and group then ungroup restored the exact original tree.
+>
 > **Test fixtures:** only the synthetic BKTR fixtures are in git. The ones
 > taken from real games (cnmt, NACP, Control NCA/RomFs, ticket, headers)
 > stay local and git-ignored; `tests/run.sh` skips their tests when
@@ -115,8 +183,11 @@
 > **Menu (TUI):** run `./tui.sh` in this folder. It works on its own, so
 > this folder can be copied anywhere without the rest of Curator; inside
 > Curator it's also under `./curator` > Tools > Switch. It offers
-> setup checks (keys, smtool, with a build button), saved settings,
-> **Scan & preview**, a merge screen with live output, a **Split**
+> setup checks (keys, smtool, with a build button), saved settings, a
+> **Library** (games grouped by title from switch-scan; pick a game for
+> its files and check / merge / group / ungroup; pick a file for check,
+> check with hash verification, its components one by one, and
+> compress / decompress / decrypt / encrypt / split), **Scan & preview**, a merge screen with live output, a **Split**
 > screen (with a dry-run preview), a **Compress** screen (NSP/XCI ⇄
 > NSZ/XCZ with level, solid/block, keep and verify options; decompressing
 > runs switch-decompress.sh), a **Decrypt / encrypt** screen (format and

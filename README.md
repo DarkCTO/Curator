@@ -6,16 +6,31 @@ Curator automates cataloging all of your digital media. Curator decides
 
 ## Status
 
-Early setup. The first tool is `switch`, for Nintendo Switch games. Right
-now it has six jobs, in pairs that undo each other: `switch-merge` (merge base game + update + DLC into one
-NSP per game) and `switch-split`, `switch-compress` (NSP/XCI → NSZ/XCZ, a native reimplementation inspired by nsz) and `switch-decompress`, and `switch-decrypt` (decrypt a game with your keys) and `switch-encrypt`. Cataloging itself isn't built yet.
+Early setup. The first tool is `switch`, for Nintendo Switch games. Its
+jobs come in pairs that undo each other: `switch-merge` (merge base game +
+update + DLC into one NSP per game) and `switch-split`, `switch-compress`
+(NSP/XCI → NSZ/XCZ, a native reimplementation inspired by nsz) and
+`switch-decompress`, `switch-decrypt` (decrypt a game with your keys) and
+`switch-encrypt`, and `switch-group` (sort game files into a folder per
+game) and `switch-ungroup`. Two more read without changing anything:
+`switch-scan` lists your games grouped by title, and `switch-check` shows
+everything inside a file (inspired by NxFileViewer). The **Games** screen
+is the first piece of cataloging: it lists your whole library by title,
+across every tool.
 
 ## Running Curator
 
 ```
-./curator           # menu: Tools > Switch, ...
+./curator           # menu: Games, Tools > Switch, ...
 ./curator switch    # jump straight to a tool
 ```
+
+**Games** asks once for your library folder (saved in
+`~/.config/curator/curator.conf`), runs every tool's scan over it and its
+subfolders, and lists every game it found, by title. Pick a game to get
+its files and the operations its tool offers for the whole game (for
+Switch: check, merge, group, ungroup); pick a file for the per-file ones
+(check, components such as each NCA, compress, decrypt, split...).
 
 The terminal UI is plain bash and needs `whiptail` (Arch: `libnewt`).
 `fzf` is optional; when it's installed, the folder browser can search with it.
@@ -33,6 +48,19 @@ editing `lib/tui.sh`, refresh the copies:
 can tell how it was started: the `curator` launcher exports `CURATOR_ROOT`,
 and it isn't set when the tool runs alone.
 
+**Games** (for tool authors): a tool that knows games adds
+`# curator-tool-games: yes` to its `tui.sh` header and handles two
+non-interactive calls:
+- `tui.sh --scan <dir>`: list the games under `<dir>` (subfolders
+  included) on stdout, tab-separated, using the tool's own settings:
+  `GROUP<TAB>id<TAB>name<TAB>summary` for each game, then
+  `FILE<TAB>id<TAB>path<TAB>summary` for each of its files (a file may
+  belong to several games), and `ERROR<TAB>message` for unreadable files.
+  The Switch tool runs `switch-scan.sh --curator` for this.
+- `tui.sh --game <id> <name> <summary> <file>...`: the tool's own menu
+  for that game. Exit status 10 means files were moved or created, and
+  Curator scans again.
+
 ## Tools
 
 Self-contained utilities live under `tools/`, each in its own folder with
@@ -40,4 +68,4 @@ its own README.
 
 | Tool | What it does |
 | --- | --- |
-| [`switch`](tools/switch/README.md) | Nintendo Switch utilities. `switch-merge.sh` merges base game + update + DLC files (`.nsp`/`.xci`) into one installable NSP per title. `switch-split.sh` splits files holding several titles into one NSP per title. `switch-decrypt.sh` decrypts the NCAs inside NSP/XCI files with your keys and `switch-encrypt.sh` restores the exact original. `switch-compress.sh` compresses NSP/XCI to NSZ/XCZ and `switch-decompress.sh` turns them back, with their own implementation (no nsz needed); like merge, it has a fast compiled path and `--pure-bash`. Requires your own `prod.keys`. Build the fast path once with `make -C tools/switch/src/smtool` (needs OpenSSL and zstd dev headers), or run either script with `--pure-bash`. |
+| [`switch`](tools/switch/README.md) | Nintendo Switch utilities. `switch-scan.sh` lists game files (NSP/NSZ/XCI/XCZ) grouped by game, `switch-check.sh` shows everything inside one (titles, names, tickets, NCAs, sections, problems; `-V` verifies hashes), and `switch-group.sh` / `switch-ungroup.sh` move files into a folder per game and back. `switch-merge.sh` merges base game + update + DLC files (`.nsp`/`.xci`) into one installable NSP per title. `switch-split.sh` splits files holding several titles into one NSP per title. `switch-decrypt.sh` decrypts the NCAs inside NSP/XCI files with your keys and `switch-encrypt.sh` restores the exact original. `switch-compress.sh` compresses NSP/XCI to NSZ/XCZ and `switch-decompress.sh` turns them back, with their own implementation (no nsz needed); like merge, it has a fast compiled path and `--pure-bash`. Requires your own `prod.keys`. Build the fast path once with `make -C tools/switch/src/smtool` (needs OpenSSL and zstd dev headers), or run either script with `--pure-bash`. |

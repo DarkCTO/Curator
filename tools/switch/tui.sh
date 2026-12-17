@@ -1,12 +1,21 @@
 #!/usr/bin/env bash
 # curator-tool-name: Switch
-# curator-tool-desc: Nintendo Switch: merge/split, compress/decompress, decrypt/encrypt games
+# curator-tool-desc: Nintendo Switch: library, check, group, merge/split, compress, decrypt games
+# curator-tool-games: yes
 #
-# Terminal UI for the Switch tool. Wraps switch-merge.sh, switch-split.sh,
+# Terminal UI for the Switch tool. Wraps switch-scan.sh, switch-check.sh,
+# switch-group.sh, switch-ungroup.sh, switch-merge.sh, switch-split.sh,
 # switch-compress.sh, switch-decompress.sh, switch-decrypt.sh and
 # switch-encrypt.sh. Works on its own
 # (./tui.sh from this folder - no Curator needed, so tools/switch/ can be
 # copied anywhere) or from Curator's menu (./curator switch).
+#
+# Curator's Games screen calls it non-interactively too (the
+# "curator-tool-games" contract, see Curator's README):
+#   tui.sh --scan <dir>...                      switch-scan.sh --curator, with
+#                                               this tool's keys/mode settings
+#   tui.sh --game <id> <name> <summary> <file>...  the menu for one game;
+#                                               exits 10 if files changed
 #
 # Settings are saved to ${XDG_CONFIG_HOME:-~/.config}/curator/switch.conf.
 # Logs of every run are written to tools/switch/logs/.
@@ -32,6 +41,10 @@ DECOMPRESS_SH="$SWITCH_DIR/switch-decompress.sh"
 SPLIT_SH="$SWITCH_DIR/switch-split.sh"
 DECRYPT_SH="$SWITCH_DIR/switch-decrypt.sh"
 ENCRYPT_SH="$SWITCH_DIR/switch-encrypt.sh"
+SCAN_SH="$SWITCH_DIR/switch-scan.sh"
+CHECK_SH="$SWITCH_DIR/switch-check.sh"
+GROUP_SH="$SWITCH_DIR/switch-group.sh"
+UNGROUP_SH="$SWITCH_DIR/switch-ungroup.sh"
 SMTOOL="$SWITCH_DIR/bin/smtool"
 LOG_DIR="$SWITCH_DIR/logs"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/curator"
@@ -58,6 +71,8 @@ CRYPT_IN=""        # empty: the merge input folder
 CRYPT_OUT=""       # empty: decrypted/ or encrypted/ inside CRYPT_IN
 X_COMPAT=0
 X_VERIFY=1
+# Library screen
+LIBRARY_DIR=""     # empty: the merge input folder
 
 # The config is parsed as plain KEY=value lines (never sourced), and only
 # known keys are accepted.
@@ -82,6 +97,7 @@ load_settings() {
             CRYPT_OUT)  CRYPT_OUT="$value" ;;
             X_COMPAT)   [ "$value" = 1 ] && X_COMPAT=1 || X_COMPAT=0 ;;
             X_VERIFY)   [ "$value" = 0 ] && X_VERIFY=0 || X_VERIFY=1 ;;
+            LIBRARY_DIR) LIBRARY_DIR="$value" ;;
         esac
     done < "$CONF"
 }
@@ -94,6 +110,7 @@ save_settings() {
         "$COMPRESS_IN" "$COMPRESS_OUT" "$C_LEVEL" "$C_BLOCK" "$C_KEEP" "$C_VERIFY" >> "$CONF"
     printf 'SPLIT_IN=%s\nSPLIT_OUT=%s\n' "$SPLIT_IN" "$SPLIT_OUT" >> "$CONF"
     printf 'CRYPT_IN=%s\nCRYPT_OUT=%s\nX_COMPAT=%s\nX_VERIFY=%s\n' "$CRYPT_IN" "$CRYPT_OUT" "$X_COMPAT" "$X_VERIFY" >> "$CONF"
+    printf 'LIBRARY_DIR=%s\n' "$LIBRARY_DIR" >> "$CONF"
 }
 
 # Output folder actually used: the setting, or <input>/merged by default.
@@ -994,6 +1011,300 @@ Log: $(tui_tilde "$log")" "View log" "Close"; then
     fi
 }
 
+# ---------------------------------------------------------------- library
+# Library > games (grouped by switch-scan.sh) > a game's files > a file's
+# components, with the operations that fit each level.
+
+LIB_CHANGED=0      # 1 once an operation moved or created files
+
+library_dir() { printf '%s' "${LIBRARY_DIR:-$INPUT_DIR}"; }
+
+lib_args() {
+    LIB_ARGS=(-k "$KEYS_FILE")
+    [ "$PURE" -eq 1 ] && LIB_ARGS+=(--pure-bash)
+    return 0
+}
+
+# lib_ready - the blocking setup checks pass (else tells the user).
+lib_ready() {
+    local lines="" i
+    run_checks
+    [ "$CHECK_FAILS" -eq 0 ] && return 0
+    for (( i = 1; i < ${#CHECK_ITEMS[@]}; i += 2 )); do
+        [[ "${CHECK_ITEMS[i]}" == "[FAIL]"* ]] && lines+="${CHECK_ITEMS[i]}"$'\n'
+    done
+    tui_msg "Not ready" "Fix these first (Switch > Setup checks):
+
+$lines"
+    return 1
+}
+
+# run_job <title> <log name> <command...> - runs a command in the plain
+# terminal with its output live, saves a log, then offers to show it.
+run_job() {
+    local title="$1" name="$2" log rc
+    shift 2
+    mkdir -p "$LOG_DIR"
+    log="$LOG_DIR/$name-$(date +%Y%m%d-%H%M%S).log"
+    clear
+    echo "$TUI_BACKTITLE > $title"
+    echo "Log: $log"
+    echo "Press Ctrl+C to stop."
+    echo
+    trap 'echo; echo "==> Interrupted by user"' INT
+    "$@" 2>&1 | tee "$log"
+    rc=${PIPESTATUS[0]}
+    trap - INT
+    tui_pause "Finished (exit status $rc). Press Enter to continue..."
+    if tui_yesno "$title" "$(tail -n 12 "$log")
+
+Log: $(tui_tilde "$log")" "View log" "Close"; then
+        tui_textfile "$(basename "$log")" "$log"
+    fi
+    return "$rc"
+}
+
+# show_report <title> <command...> - runs a report command behind a "please
+# wait" box and shows its output.
+show_report() {
+    local title="$1" tmp
+    shift
+    tmp="$(mktemp)"
+    tui_info "$title
+
+Reading the file..."
+    "$@" > "$tmp" 2>&1
+    tui_textfile "$title" "$tmp"
+    rm -f "$tmp"
+}
+
+# library_scan <dir> - fills LIB_IDS (games in name order), LIB_NAME[id],
+# LIB_SUM[id], LIB_FILES[id] (newline-separated) and LIB_FSUM[path].
+library_scan() {
+    local dir="$1" tmp kind a b c d rc
+    tmp="$(mktemp -d)"
+    lib_args
+    tui_info "Scanning $(tui_tilde "$dir") and its subfolders
+
+Reading each game file's titles. This takes a moment per file."
+    "$SCAN_SH" --curator "${LIB_ARGS[@]}" "$dir" > "$tmp/list" 2> "$tmp/err"
+    rc=$?
+    LIB_IDS=(); LIB_ERRORS=()
+    declare -gA LIB_NAME=() LIB_SUM=() LIB_FILES=() LIB_FSUM=()
+    if [ "$rc" -ne 0 ]; then
+        tui_msg "Scan failed" "switch-scan.sh exited with status $rc:
+
+$(tail -n 20 "$tmp/err")"
+        rm -rf "$tmp"; return 1
+    fi
+    while IFS=$'\t' read -r kind a b c; do
+        case "$kind" in
+            GROUP) LIB_IDS+=("$a"); LIB_NAME[$a]="$b"; LIB_SUM[$a]="$c" ;;
+            FILE)  LIB_FILES[$a]+="$b"$'\n'; LIB_FSUM[$b]="$c" ;;
+            ERROR) LIB_ERRORS+=("$a") ;;
+        esac
+    done < "$tmp/list"
+    rm -rf "$tmp"
+}
+
+library_games() {
+    local dir choice id i
+    dir="$(library_dir)"
+    library_scan "$dir" || return
+    while true; do
+        local -a items=()
+        for (( i = 0; i < ${#LIB_IDS[@]}; i++ )); do
+            id="${LIB_IDS[i]}"
+            items+=("$((i + 1))" "${LIB_NAME[$id]}  ($(sed 's/, [0-9]* files\{0,1\}$//' <<< "${LIB_SUM[$id]}"))")
+        done
+        [ "${#LIB_ERRORS[@]}" -eq 0 ] || items+=("problems" "${#LIB_ERRORS[@]} file(s) couldn't be read")
+        if [ "${#items[@]}" -eq 0 ]; then
+            tui_msg "Library" "No game files (.nsp, .nsz, .xci, .xcz) in $(tui_tilde "$dir") or its subfolders."
+            return
+        fi
+        choice="$(tui_menu "Library" "$(tui_tilde "$dir"): ${#LIB_IDS[@]} game(s). Pick one for its files and what you can do with them." "${items[@]}")" || return
+        if [ "$choice" = problems ]; then
+            tui_msg "Unreadable files" "$(printf '%s\n' "${LIB_ERRORS[@]}")"
+            continue
+        fi
+        id="${LIB_IDS[choice - 1]}"
+        LIB_CHANGED=0
+        local -a files=()
+        mapfile -t files < <(printf '%s' "${LIB_FILES[$id]}")
+        game_menu "$id" "${LIB_NAME[$id]}" "${LIB_SUM[$id]}" "${files[@]}"
+        if [ "$LIB_CHANGED" -eq 1 ]; then library_scan "$dir" || return; fi
+    done
+}
+
+# game_menu <id> <name> <summary> <file>... - one game: its files, and
+# check / merge / group / ungroup for all of them.
+game_menu() {
+    local id="$1" name="$2" summary="$3" choice i f d bt="$TUI_BACKTITLE"
+    shift 3
+    local -a files=("$@")
+    TUI_BACKTITLE="$bt > ${name% \[*}"
+    while true; do
+        local -a items=()
+        for (( i = 0; i < ${#files[@]}; i++ )); do
+            f="${files[i]}"
+            [ -f "$f" ] || continue
+            items+=("$((i + 1))" "${LIB_FSUM[$f]:-$(basename "$f")}: $(basename "$f")")
+        done
+        items+=("check"   ">> Check every file (details, problems)"
+                "merge"   ">> Merge into one installable NSP"
+                "group"   ">> Group: move the files into the game's folder"
+                "ungroup" ">> Ungroup: move the files out of the game's folder")
+        choice="$(tui_menu "$name" "$summary
+Pick a file for its details and operations, or an operation for the whole game." "${items[@]}")" || break
+        case "$choice" in
+            check)   show_report "Check: $name" "$CHECK_SH" "${LIB_ARGS[@]}" "${files[@]}" ;;
+            merge)   game_merge "${files[@]}" ;;
+            group)
+                lib_args
+                run_job "Group" group "$GROUP_SH" "${LIB_ARGS[@]}" "${files[@]}"
+                LIB_CHANGED=1; break ;;
+            ungroup)
+                local -a dirs=()
+                for f in "${files[@]}"; do
+                    d="$(dirname "$f")"
+                    [[ "${d##*/}" =~ \[[0-9A-Fa-f]{16}\]$ ]] || continue
+                    [[ " ${dirs[*]-} " == *" $d "* ]] || dirs+=("$d")
+                done
+                if [ "${#dirs[@]}" -eq 0 ]; then
+                    tui_msg "Ungroup" "None of this game's files are in a game folder (a folder named \"... [title ID]\")."
+                    continue
+                fi
+                run_job "Ungroup" ungroup "$UNGROUP_SH" "${dirs[@]}"
+                LIB_CHANGED=1; break ;;
+            *)  file_menu "${files[choice - 1]}" ;;
+        esac
+        lib_args
+    done
+    TUI_BACKTITLE="$bt"
+}
+
+game_merge() {
+    local -a nsp=() f
+    local out
+    for f in "$@"; do case "${f,,}" in *.nsp|*.xci) nsp+=("$f") ;; esac; done
+    if [ "${#nsp[@]}" -eq 0 ]; then
+        tui_msg "Merge" "Merging needs .nsp or .xci files; this game only has compressed ones. Decompress them first (pick a file, then Decompress)."
+        return
+    fi
+    out="$(dirname "${nsp[0]}")/merged"
+    tui_yesno "Merge" "Merge ${#nsp[@]} file(s) into one installable NSP?
+
+Output:  $(tui_tilde "$out")
+Mode:    $(mode_label)$([ "${#nsp[@]}" -lt "$#" ] && echo "
+
+Compressed files (.nsz/.xcz) are left out: decompress them first to include them.")" "Merge" "Cancel" || return
+    lib_ready || return
+    merge_args
+    run_job "Merge" merge "$MERGE_SH" -o "$out" "${MERGE_ARGS[@]}" "${nsp[@]}"
+    LIB_CHANGED=1
+}
+
+# file_menu <path> - one file: check, components, and the per-file jobs.
+file_menu() {
+    local f="$1" choice dir ext
+    dir="$(dirname "$f")"; ext="${f##*.}"; ext="${ext,,}"
+    while true; do
+        [ -f "$f" ] || return
+        local -a items=("check" "Check: titles, tickets, NCAs, problems"
+                        "verify" "Check and verify every hash (reads the whole file)"
+                        "parts" "Components: look inside one NCA, ticket...")
+        case "$ext" in
+            nsp|xci) items+=("compress" "Compress to .$([ "$ext" = nsp ] && echo nsz || echo xcz) (into compressed/)"
+                             "decrypt" "Decrypt (into decrypted/)"
+                             "encrypt" "Encrypt a decrypted file back (into encrypted/)") ;;
+            nsz|xcz) items+=("decompress" "Decompress to .$([ "$ext" = nsz ] && echo nsp || echo xci) (into decompressed/)") ;;
+        esac
+        items+=("split" "Split into one file per title (into split/)")
+        choice="$(tui_menu "$(basename "$f")" "${LIB_FSUM[$f]:-}
+$(tui_tilde "$dir")" "${items[@]}")" || return
+        lib_args
+        case "$choice" in
+            check)  show_report "Check: $(basename "$f")" "$CHECK_SH" "${LIB_ARGS[@]}" "$f" ;;
+            verify)
+                clear; echo "Verifying $(basename "$f") - this reads the whole file..."
+                local tmp; tmp="$(mktemp)"
+                "$CHECK_SH" -V "${LIB_ARGS[@]}" "$f" > "$tmp" 2>&1
+                tui_textfile "Check + verify: $(basename "$f")" "$tmp"; rm -f "$tmp" ;;
+            parts)  components_menu "$f" ;;
+            compress)   lib_ready && { run_compress 0 "$f" "$dir/compressed"; LIB_CHANGED=1; } ;;
+            decompress) lib_ready && { run_compress 1 "$f" "$dir/decompressed"; LIB_CHANGED=1; } ;;
+            decrypt)    lib_ready && { run_crypt 0 "$f" "$dir/decrypted"; LIB_CHANGED=1; } ;;
+            encrypt)    lib_ready && { run_crypt 1 "$f" "$dir/encrypted"; LIB_CHANGED=1; } ;;
+            split)
+                lib_ready || continue
+                run_job "Split" split "$SPLIT_SH" -o "$dir/split" "${LIB_ARGS[@]}" "$f"
+                LIB_CHANGED=1 ;;
+        esac
+    done
+}
+
+components_menu() {
+    local f="$1" tmp kind name size desc choice s
+    tmp="$(mktemp)"
+    lib_args
+    tui_info "Listing the components of $(basename "$f")..."
+    "$CHECK_SH" --components "${LIB_ARGS[@]}" "$f" > "$tmp" 2>/dev/null
+    local -a items=()
+    while IFS=$'\t' read -r kind name size desc; do
+        [ "$kind" = COMPONENT ] || continue
+        s="$(numfmt --to=iec --suffix=B "$size" 2>/dev/null || echo "$size B")"
+        items+=("$name" "$desc, $s")
+    done < "$tmp"
+    rm -f "$tmp"
+    [ "${#items[@]}" -gt 0 ] || { tui_msg "Components" "Couldn't read the file's components."; return; }
+    while true; do
+        choice="$(tui_menu "Components: $(basename "$f")" "Pick one for its full details (sections, files inside)." "${items[@]}")" || return
+        show_report "$choice" "$CHECK_SH" -c "$choice" "${LIB_ARGS[@]}" "$f"
+    done
+}
+
+library_set_dir() {
+    local d
+    d="$(tui_pick_dir "Choose your game library folder" "$(library_dir)" describe_game_dir)" || return 1
+    LIBRARY_DIR="$d"
+    save_settings
+}
+
+library_screen() {
+    local choice dir
+    while true; do
+        dir="$(library_dir)"
+        choice="$(tui_menu "Library" "Your games grouped by title, from every file in the library folder and its subfolders. Pick a game to see its files and what you can do with them (check, merge, group...).
+Mode: $(mode_label)" \
+            "folder"  "Folder:  $(show_path "$dir" "(not set)")" \
+            "browse"  ">> Browse games" \
+            "group"   ">> Group: move every file into a folder per game" \
+            "ungroup" ">> Ungroup: move files out of the game folders")" || return
+        case "$choice" in
+            folder) library_set_dir ;;
+            browse|group|ungroup)
+                if [ -z "$dir" ] || [ ! -d "$dir" ]; then library_set_dir || continue; dir="$(library_dir)"; fi
+                case "$choice" in
+                    browse)  lib_ready && library_games ;;
+                    group)
+                        lib_ready || continue
+                        lib_args
+                        tui_yesno "Group" "Move every game file directly in
+$(tui_tilde "$dir")
+into a folder per game, named \"<Game name> [<title ID>]\"?
+
+Files already in subfolders aren't touched. Nothing is overwritten. Ungroup moves them back." "Group" "Cancel" \
+                            && run_job "Group" group "$GROUP_SH" "${LIB_ARGS[@]}" "$dir" ;;
+                    ungroup)
+                        tui_yesno "Ungroup" "Move the game files out of every game folder (\"... [title ID]\") in
+$(tui_tilde "$dir")
+back into it, removing the folders once empty?" "Ungroup" "Cancel" \
+                            && run_job "Ungroup" ungroup "$UNGROUP_SH" "$dir" ;;
+                esac ;;
+        esac
+    done
+}
+
 # ---------------------------------------------------------------- main menu
 
 main() {
@@ -1006,10 +1317,11 @@ main() {
         else setup_desc="$CHECK_FAILS problem(s) to fix"; fi
         if [ -n "$INPUT_DIR" ]; then input_desc="Input: $(tui_tilde "$INPUT_DIR")"
         else input_desc="No input folder chosen yet"; fi
-        choice="$(TUI_CANCEL_LABEL="$quit_label" tui_menu "Switch" "Merge Nintendo Switch base games, updates and DLC into one installable NSP per game (or split them apart), compress games to NSZ/XCZ (or decompress them), and decrypt them (or encrypt them back).
+        choice="$(TUI_CANCEL_LABEL="$quit_label" tui_menu "Switch" "Browse and check your Nintendo Switch games, sort them into game folders, merge base games, updates and DLC into one installable NSP per game (or split them apart), compress games to NSZ/XCZ (or decompress them), and decrypt them (or encrypt them back).
 $input_desc" \
             "Setup"    "Setup checks: $setup_desc" \
             "Settings" "Input/output folders, keys file, mode" \
+            "Library"  "Browse your games by title: check files, group, merge..." \
             "Scan"     "Scan & preview: see which games will be merged" \
             "Merge"    "Merge everything in the input folder" \
             "Split"    "Split files holding several titles into one NSP per title" \
@@ -1019,6 +1331,7 @@ $input_desc" \
         case "$choice" in
             Setup)    setup_screen ;;
             Settings) settings_screen ;;
+            Library)  library_screen ;;
             Scan)     scan_screen ;;
             Merge)    merge_screen ;;
             Split)    split_screen ;;
@@ -1030,5 +1343,30 @@ $input_desc" \
     [ "$STANDALONE" -eq 1 ] && clear
     return 0
 }
+
+# Non-interactive entry points for Curator's Games screen.
+case "${1:-}" in
+    --scan)
+        shift
+        load_settings
+        lib_args
+        exec "$SCAN_SH" --curator "${LIB_ARGS[@]}" "$@" ;;
+    --game)
+        shift
+        [ $# -ge 4 ] || { echo "usage: tui.sh --game <id> <name> <summary> <file>..." >&2; exit 1; }
+        load_settings
+        lib_args
+        [ "$STANDALONE" -eq 0 ] && TUI_BACKTITLE="Curator > Games"
+        id="$1"; name="$2"; summary="$3"; shift 3
+        # each file's part in the game ("Base v0", "Update ...") for the menu
+        declare -A LIB_FSUM=()
+        while IFS=$'\t' read -r kind gid path fsum; do
+            [ "$kind" = FILE ] && [ "$gid" = "$id" ] && LIB_FSUM[$path]="$fsum"
+        done < <("$SCAN_SH" --curator --no-names "${LIB_ARGS[@]}" "$@" 2>/dev/null)
+        game_menu "$id" "$name" "$summary" "$@"
+        [ "$STANDALONE" -eq 1 ] && clear
+        [ "$LIB_CHANGED" -eq 1 ] && exit 10
+        exit 0 ;;
+esac
 
 main

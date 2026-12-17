@@ -739,3 +739,43 @@ ncz_pfs0w_begin() { ncz_contw_begin "$1" pfs0 0 "$2"; }
 ncz_pfs0w_mark() { ncz_contw_mark; }
 ncz_pfs0w_commit() { ncz_contw_commit "$1"; }
 ncz_pfs0w_finish() { ncz_contw_finish "$1"; }
+
+# ---------------------------------------------------------------- reading (switch-check / switch-scan)
+# Bash twins of smtool's nca-header and nca-read.
+
+# ncz_nca_header <container> <base> - loads header sectors 1-5 into NCZ_HDR
+# (sector 0, the signatures, stays zero) and runs ncz_nca_basic_info. A
+# header that doesn't decrypt to NCA3 is still loaded, for the caller to
+# report.
+ncz_nca_header() {
+    ncz_header_reset
+    ncz_header_load "$1" "$2" 1 2 3 4 5 || return 1
+    ncz_nca_basic_info
+}
+
+# ncz_nca_read <container> <base> <section> <rel_off> <len> <titlekey_or_empty>
+# Needs ncz_nca_header for this NCA first. Writes <len> bytes of fs section
+# <section>, from <rel_off> into it, in the clear to stdout. Returns 3 when
+# the section can't be read on its own (BKTR patch data, AES-XTS).
+ncz_nca_read() {
+    local src="$1" base="$2" sec="$3" rel="$4" len="$5" tk="$6"
+    local fs=$(( 0x400 + sec * 0x200 )) start end ctype key ctr
+    start=$(( $(_ncz_le_int "$NCZ_HDR" $(( 0x240 + sec * 0x10 )) 4) * 0x200 ))
+    end=$(( $(_ncz_le_int "$NCZ_HDR" $(( 0x240 + sec * 0x10 + 4 )) 4) * 0x200 ))
+    if [ "$(_ncz_hdr_byte $(( fs + 3 )))" -eq 0 ] || [ "$end" -le "$start" ]; then echo "NCA has no section $sec" >&2; return 1; fi
+    if [ "$rel" -gt $(( end - start )) ] || [ "$len" -gt $(( end - start - rel )) ]; then echo "read past the end of section $sec" >&2; return 1; fi
+    ctype="$(_ncz_hdr_byte $(( fs + 4 )))"
+    if [ "$NCZ_HDR_PLAIN" -eq 0 ]; then
+        if [ "$ctype" -eq 4 ] && [ "$(_ncz_le_int "$NCZ_HDR" $(( fs + 0x128 )) 8)" -gt 0 ]; then
+            echo "section $sec is BKTR patch data (needs the base game)" >&2; return 3
+        fi
+        case "$ctype" in 1|3|4) ;; *) echo "section crypto type $ctype isn't supported" >&2; return 3 ;; esac
+    fi
+    if [ "$NCZ_HDR_PLAIN" -eq 1 ] || [ "$ctype" -eq 1 ]; then
+        _ncz_raw "$src" $(( base + start + rel )) "$len"
+        return
+    fi
+    key="$(ncz_nca_key "$tk")" || return 1
+    ctr="$(hex_field_le "$(_ncz_hdr_raw $(( fs + 0x140 )) 8)" 0 8)0000000000000000"
+    ncz_decrypt_range "$src" "$base" $(( start + rel )) "$len" "$key" "$ctr"
+}

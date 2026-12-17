@@ -9,6 +9,9 @@
 # comment lines:
 #   # curator-tool-name: Switch
 #   # curator-tool-desc: One-line description
+# A tool that can list games adds a third, and is then part of Games:
+#   # curator-tool-games: yes
+# (its tui.sh must handle --scan and --game, see the README's "Games").
 set -uo pipefail
 
 CURATOR_ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
@@ -25,6 +28,104 @@ discover_tools() {
         name="$(sed -n 's/^# curator-tool-name: *//p' "$tui" | head -n1)"
         desc="$(sed -n 's/^# curator-tool-desc: *//p' "$tui" | head -n1)"
         printf '%s\t%s\t%s\n' "$dir" "${name:-$dir}" "$desc"
+    done
+}
+
+CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/curator"
+CONF="$CONF_DIR/curator.conf"
+GAMES_DIR=""
+
+# Plain KEY=value lines, never sourced; only known keys are read.
+load_settings() {
+    [ -f "$CONF" ] || return 0
+    local key value
+    while IFS='=' read -r key value; do
+        case "$key" in GAMES_DIR) GAMES_DIR="$value" ;; esac
+    done < "$CONF"
+}
+save_settings() {
+    mkdir -p "$CONF_DIR"
+    printf 'GAMES_DIR=%s\n' "$GAMES_DIR" > "$CONF"
+}
+
+# Tools that take part in Games: "<dir>\t<name>" lines.
+discover_game_tools() {
+    local dir name desc tui
+    while IFS=$'\t' read -r dir name desc; do
+        tui="$CURATOR_ROOT/tools/$dir/tui.sh"
+        grep -q '^# curator-tool-games: *yes' "$tui" && printf '%s\t%s\n' "$dir" "$name"
+    done < <(discover_tools)
+}
+
+# games_scan - runs every game tool's scan (tui.sh --scan <GAMES_DIR>) and
+# fills G_TOOL/G_TNAME/G_ID/G_NAME/G_SUM (one entry per game, sorted by
+# name) and G_FILES[i] (newline-separated paths), plus G_ERRORS.
+games_scan() {
+    local tmp dir tname kind a b c line n=0
+    tmp="$(mktemp -d)"
+    G_TOOL=(); G_TNAME=(); G_ID=(); G_NAME=(); G_SUM=(); G_FILES=(); G_ERRORS=()
+    TUI_BACKTITLE="Curator > Games"
+    tui_info "Scanning $(tui_tilde "$GAMES_DIR") and its subfolders
+
+Every tool that knows games reads the files it understands. This takes a moment per file."
+    while IFS=$'\t' read -r dir tname; do
+        bash "$CURATOR_ROOT/tools/$dir/tui.sh" --scan "$GAMES_DIR" > "$tmp/$dir" 2> "$tmp/$dir.err" \
+            || G_ERRORS+=("$tname: the scan failed: $(tail -n1 "$tmp/$dir.err")")
+        while IFS=$'\t' read -r kind a b c; do
+            case "$kind" in
+                GROUP) printf '%s\t%s\t%s\t%s\t%s\n' "${b,,}" "$dir" "$tname" "$a" "$b"$'\t'"$c" >> "$tmp/groups" ;;
+                FILE)  printf '%s\t%s\t%s\n' "$dir" "$a" "$b" >> "$tmp/files" ;;
+                ERROR) G_ERRORS+=("$tname: $a") ;;
+            esac
+        done < "$tmp/$dir"
+    done < <(discover_game_tools)
+    if [ -f "$tmp/groups" ]; then
+        while IFS=$'\t' read -r _ dir tname a b c; do
+            G_TOOL[n]="$dir"; G_TNAME[n]="$tname"; G_ID[n]="$a"; G_NAME[n]="$b"; G_SUM[n]="$c"
+            G_FILES[n]="$(awk -F'\t' -v d="$dir" -v g="$a" '$1 == d && $2 == g { print $3 }' "$tmp/files")"
+            n=$((n + 1))
+        done < <(sort -f -t$'\t' -k1,1 "$tmp/groups")
+    fi
+    rm -rf "$tmp"
+}
+
+games_set_dir() {
+    local d
+    TUI_BACKTITLE="Curator > Games"
+    d="$(tui_pick_dir "Choose your game library folder" "${GAMES_DIR:-$HOME}")" || return 1
+    GAMES_DIR="$d"
+    save_settings
+}
+
+games_menu() {
+    local choice i rc
+    if [ -z "$(discover_game_tools)" ]; then
+        TUI_BACKTITLE="Curator > Games" tui_msg "Games" "No installed tool lists games yet."
+        return
+    fi
+    if [ -z "$GAMES_DIR" ] || [ ! -d "$GAMES_DIR" ]; then games_set_dir || return; fi
+    games_scan
+    while true; do
+        TUI_BACKTITLE="Curator > Games"
+        local -a items=("folder" "Library: $(tui_tilde "$GAMES_DIR") (change)" "rescan" "Scan again")
+        for (( i = 0; i < ${#G_ID[@]}; i++ )); do
+            items+=("$((i + 1))" "[${G_TNAME[i]}] ${G_NAME[i]}  ($(sed 's/, [0-9]* files\{0,1\}$//' <<< "${G_SUM[i]}"))")
+        done
+        [ "${#G_ERRORS[@]}" -eq 0 ] || items+=("problems" "${#G_ERRORS[@]} file(s) couldn't be read")
+        choice="$(tui_menu "Games" "${#G_ID[@]} game(s) in your library, from every tool. Pick one for its files and what you can do with them." "${items[@]}")" || return
+        case "$choice" in
+            folder)   games_set_dir && games_scan ;;
+            rescan)   games_scan ;;
+            problems) tui_msg "Unreadable files" "$(printf '%s\n' "${G_ERRORS[@]}")" ;;
+            *)
+                i=$(( choice - 1 ))
+                local -a files=()
+                mapfile -t files <<< "${G_FILES[i]}"
+                TUI_BACKTITLE="Curator > Games" bash "$CURATOR_ROOT/tools/${G_TOOL[i]}/tui.sh" --game \
+                    "${G_ID[i]}" "${G_NAME[i]}" "${G_SUM[i]}" "${files[@]}"
+                rc=$?
+                [ "$rc" -eq 10 ] && games_scan ;;   # the tool moved or made files
+        esac
     done
 }
 
@@ -71,9 +172,11 @@ main_menu() {
     while true; do
         TUI_BACKTITLE="Curator"
         choice="$(TUI_CANCEL_LABEL="Quit" tui_menu "Curator" "What would you like to do?" \
+            "Games" "Your game library, grouped by title, from every tool" \
             "Tools" "Utilities for specific kinds of media" \
             "About" "About Curator and how to use this menu")" || break
         case "$choice" in
+            Games) games_menu ;;
             Tools) tools_menu ;;
             About) about ;;
         esac
@@ -81,6 +184,7 @@ main_menu() {
     clear
 }
 
+load_settings
 if [ $# -gt 0 ]; then
     run_tool "$1"
     clear

@@ -10,6 +10,7 @@
  *   ncz-decompress <container> <offset> <ncz_size>                         (NCA -> stdout)
  *   nca-decrypt   <container> <offset> <nca_size> --keys <keys> [--titlekey <hex32>] [--compat]
  *   nca-encrypt   <container> <offset> <nca_size> --keys <keys> [--titlekey <hex32>] [--compat]
+ *   nca-header / nca-read (switch-check, switch-scan: see the end of this file)
  *                 (for switch-decrypt.sh / switch-encrypt.sh; NCA -> stdout,
  *                 see lib/ncz.sh ncz_nca_crypt for the format)
  *
@@ -832,3 +833,78 @@ done:
 
 int cmd_nca_decrypt(int argc, char **argv) { return nca_crypt(argc, argv, 0); }
 int cmd_nca_encrypt(int argc, char **argv) { return nca_crypt(argc, argv, 1); }
+
+/* ---------------------------------------------------------------- reading (switch-check / switch-scan)
+ *
+ *   nca-header <container> <offset> --keys <keys>
+ *       The NCA's 0xC00-byte header in the clear to stdout, with the
+ *       signature sector (0x000-0x200) zeroed: the checks never use it,
+ *       and lib/ncz.sh's bash twin doesn't decrypt it. A header that
+ *       doesn't decrypt to NCA3 (wrong keys, not an NCA) is still
+ *       written, so the caller can report it.
+ *   nca-read <container> <offset> <section 0-3> <rel_off> <len> --keys <keys> [--titlekey <hex32>]
+ *       <len> bytes of fs section <section>, starting <rel_off> bytes into
+ *       it, in the clear to stdout. Exit 3: the section can't be read on
+ *       its own (BKTR patch data, AES-XTS). */
+int cmd_nca_header(int argc, char **argv) {
+    const char *keys = NULL;
+    uint64_t off;
+    if (argc < 2 || parse_u64(argv[1], &off) || keys_from_args(argc - 2, argv + 2, &keys, NULL)) {
+        fprintf(stderr, "usage: nca-header <container> <offset> --keys <keys_file>\n");
+        return 1;
+    }
+    unsigned char h[NCA_HEADER_SIZE];
+    int plain;
+    if (load_header(argv[0], off, keys, h, &plain) && nca_decrypt_header_at(argv[0], off, keys, h)) return 1;
+    memset(h, 0, 0x200);
+    if (write_full(stdout, h, NCA_HEADER_SIZE) || fflush(stdout)) return 1;
+    return 0;
+}
+
+int cmd_nca_read(int argc, char **argv) {
+    const char *keys = NULL, *titlekey_hex = NULL;
+    uint64_t base, sec, rel, len;
+    if (argc < 5 || parse_u64(argv[1], &base) || parse_u64(argv[2], &sec) || sec > 3 ||
+        parse_u64(argv[3], &rel) || parse_u64(argv[4], &len) ||
+        keys_from_args(argc - 5, argv + 5, &keys, &titlekey_hex)) {
+        fprintf(stderr, "usage: nca-read <container> <offset> <section 0-3> <rel_off> <len> --keys <keys_file> [--titlekey <hex32>]\n");
+        return 1;
+    }
+    unsigned char h[NCA_HEADER_SIZE], key[16];
+    int plain;
+    if (load_header(argv[0], base, keys, h, &plain)) return 1;
+    const unsigned char *fs = h + 0x400 + sec * 0x200;
+    uint64_t start = (uint64_t)le32(h + 0x240 + sec * 0x10) * 0x200;
+    uint64_t end = (uint64_t)le32(h + 0x240 + sec * 0x10 + 4) * 0x200;
+    if (fs[3] == 0 || end <= start) { fprintf(stderr, "NCA has no section %llu\n", (unsigned long long)sec); return 1; }
+    if (rel > end - start || len > end - start - rel) { fprintf(stderr, "read past the end of section %llu\n", (unsigned long long)sec); return 1; }
+    int ctype = fs[4];
+    if (!plain && ctype == 4 && le64(fs + 0x128) > 0) { fprintf(stderr, "section %llu is BKTR patch data (needs the base game)\n", (unsigned long long)sec); return 3; }
+    if (!plain && ctype != 1 && ctype != 3 && ctype != 4) { fprintf(stderr, "section crypto type %d isn't supported\n", ctype); return 3; }
+    int fd = open_container(argv[0]);
+    if (fd < 0) return 1;
+    unsigned char *buf = malloc(CHUNK);
+    int rc = 1;
+    if (!buf) goto out;
+    uint64_t o = start + rel, left = len;
+    if (plain || ctype == 1) {
+        rc = copy_range(fd, base + o, left, stdout, buf) || fflush(stdout) ? 1 : 0;
+        goto out;
+    }
+    if (content_key(h, keys, titlekey_hex, key)) goto out;
+    unsigned char ctr[16];
+    for (int b = 0; b < 8; b++) ctr[b] = fs[0x140 + 7 - b];
+    memset(ctr + 8, 0, 8);
+    ctr_t c;
+    if (ctr_init(&c, key, ctr, o)) goto out;
+    while (left) {
+        size_t n = left > CHUNK ? CHUNK : (size_t)left;
+        if (pread_full(fd, buf, n, base + o) || ctr_apply(&c, buf, n) || write_full(stdout, buf, n)) { ctr_free(&c); goto out; }
+        o += n; left -= n;
+    }
+    ctr_free(&c);
+    rc = fflush(stdout) ? 1 : 0;
+out:
+    free(buf); close(fd);
+    return rc;
+}
