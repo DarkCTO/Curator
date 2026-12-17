@@ -21,11 +21,13 @@
 #           latest release's AppImage from the emulator's own site
 #           (emulators.tsv), checked (SHA-256 / SHA-1 / size, as
 #           published) and saved in the app folder, where ES-DE finds it.
-#           RetroArch (ES-DE's default for many systems) is installed with
-#           the system's package manager (signed packages; sudo asks for your
-#           password), and the core ES-DE's command loads (e.g. Mesen for
-#           the NES) from the same packages when there is one, else from
-#           libretro's buildbot, checked against its listed CRC32.
+#           RetroArch (ES-DE's default for many systems) is its AppImage
+#           from libretro's buildbot (HTTPS only: no checksum is published;
+#           Curator remembers each version's SHA-256), else the system's
+#           package (signed; sudo asks for your password). The core ES-DE's
+#           command loads (e.g. Mesen for the NES) comes from the buildbot,
+#           checked against its listed CRC32, or from the distribution's
+#           package when RetroArch is a system package.
 #           Then it gets the files it needs from the system's Curator tool
 #           (tui.sh --system-files: e.g. the Switch keys), copied where the
 #           emulator reads them unless you have your own there already.
@@ -249,12 +251,89 @@ install_latest() {
 
 # ---------------------------------------------------------------- RetroArch and its cores
 #
-# RetroArch publishes no checksummed Linux download (GitHub has its source
-# only; its buildbot's RetroArch.7z has no checksum), so Curator installs
-# it with the system's package manager, whose packages are signed. Cores
-# come from the same packages when the distribution has one (libretro-<core>);
-# otherwise from libretro's buildbot, checked against the CRC32 the
-# buildbot lists for each core (.index-extended).
+# RetroArch's AppImage comes from libretro's buildbot (stable/<version>/
+# linux/x86_64/RetroArch.7z: the AppImage and its portable .home folder),
+# unpacked into the app folder. The buildbot publishes no checksum for it
+# and the AppImage carries no update information or signature, so only
+# HTTPS vouches for it; Curator remembers the SHA-256 of each version it
+# downloads and refuses a later download of the same version that differs.
+# Without an AppImage for this machine (only x86_64 has one) or a way to
+# unpack .7z (bsdtar or 7z), the system's package manager installs it
+# (signed packages). Cores come from the distribution's packages when
+# RetroArch is a system package, else from the buildbot, checked against
+# the CRC32 it lists for each core (.index-extended).
+
+RA_STABLE="${ESDE_RETROARCH_URL:-https://buildbot.libretro.com/stable}"
+RA_LIST="${ESDE_RETROARCH_LIST:-$RA_STABLE/}"
+RA_NAME="RetroArch-Linux-$ARCH.AppImage"
+
+ra_unpacker() { command -v bsdtar || command -v 7z || command -v 7zz || command -v 7za; }
+ra_unpack() {   # ra_unpack <archive> <dir>
+    local u; u="$(ra_unpacker)" || return 1
+    case "$(basename "$u")" in
+        bsdtar) bsdtar -xf "$1" -C "$2" ;;
+        *) "$u" x -y -o"$2" "$1" > /dev/null ;;
+    esac
+}
+# ra_latest - sets RA_VER and RA_URL: the newest stable version with an
+# AppImage for this machine
+ra_latest() {
+    local v
+    RA_VER=""; RA_URL=""
+    [ "$ARCH" = x86_64 ] || return 1
+    safe_url "$RA_STABLE/" || return 1
+    for v in $(curl -fsSL -m 30 "$RA_LIST" 2>/dev/null | grep -oE '(/stable/|href=")[0-9]+\.[0-9]+(\.[0-9]+)?/' \
+               | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | sort -uVr | head -n 3); do
+        if curl -fsIL -m 30 -o /dev/null "$RA_STABLE/$v/linux/$ARCH/RetroArch.7z" 2>/dev/null; then
+            RA_VER="$v"; RA_URL="$RA_STABLE/$v/linux/$ARCH/RetroArch.7z"; return 0
+        fi
+    done
+    return 1
+}
+# ra_appimage - downloads or updates Curator's RetroArch AppImage; fails
+# (so the package manager is tried) when there's none for this machine
+ra_appimage() {
+    local mine tag x app home seen sum
+    mine="$(ours RETROARCH)"
+    ra_unpacker > /dev/null || { echo "    (RetroArch's AppImage comes in a .7z: install bsdtar (libarchive) or 7z to use it)"; return 1; }
+    ra_latest || { echo "    (no RetroArch AppImage for $ARCH on libretro's buildbot)"; return 1; }
+    if [ -n "$mine" ]; then
+        tag="$(awk -F'\t' -v f="$mine" '$1 == "emulator" && $2 == f { print $4 }' "$(esde_manifest)")"
+        [ "$tag" = "v$RA_VER" ] && { echo "    Up to date: $(esde_tilde "$mine") (v$RA_VER)"; return 0; }
+        echo "    RetroArch $RA_VER is out: replacing $(esde_tilde "$mine") ($tag)"
+    else
+        echo "    Latest release: RetroArch $RA_VER (AppImage, from libretro's buildbot)"
+        if [ -e "$APP_DIR/$RA_NAME" ]; then echo "    $(esde_tilde "$APP_DIR/$RA_NAME") already exists and isn't Curator's: not replaced." >&2; return 2; fi
+    fi
+    if [ "$DRY" -eq 1 ]; then
+        say "download $RA_URL (HTTPS only: the buildbot publishes no checksum)"
+        say "unpack $RA_NAME and its portable .home folder into $(esde_tilde "$APP_DIR")"
+        return 0
+    fi
+    echo "==> Downloading $RA_URL"
+    curl -fL --progress-bar -m 1800 -o "$TMPD/ra.7z" "$RA_URL" || { echo "    Download failed." >&2; return 2; }
+    sum="$(sha256sum "$TMPD/ra.7z" | cut -d' ' -f1)"
+    seen="$(awk -F'\t' -v k="RetroArch.7z:$RA_VER:$ARCH" '$1 == "seen" && $2 == k { print $3 }' "$(esde_manifest)" 2>/dev/null)"
+    if [ -n "$seen" ] && [ "$seen" != "$sum" ]; then
+        echo "    RetroArch $RA_VER's download differs from the one Curator got before (SHA-256 $sum, was $seen): refused." >&2; return 2
+    fi
+    mkdir -p "$TMPD/ra" && ra_unpack "$TMPD/ra.7z" "$TMPD/ra" || { echo "    Couldn't unpack the download." >&2; return 2; }
+    rm -f "$TMPD/ra.7z"
+    app="$(find "$TMPD/ra" -maxdepth 3 -type f -name "$RA_NAME" | head -n1)"
+    [ -n "$app" ] && [ "$(head -c 4 "$app" | od -An -tx1 | tr -d ' ')" = 7f454c46 ] || { echo "    No $RA_NAME in the download." >&2; return 2; }
+    mkdir -p "$APP_DIR"
+    chmod +x "$app" && mv -f "$app" "$APP_DIR/$RA_NAME" || return 2
+    home="$app.home"
+    if [ -d "$home" ]; then
+        # the portable home: new files only, so your settings and saves stay
+        if [ -d "$APP_DIR/$RA_NAME.home" ]; then cp -rn "$home/." "$APP_DIR/$RA_NAME.home/"
+        else mv "$home" "$APP_DIR/$RA_NAME.home"; fi
+    fi
+    rm -rf "$TMPD/ra"
+    manifest_add emulator "$APP_DIR/$RA_NAME" RETROARCH "v$RA_VER"
+    manifest_add seen "RetroArch.7z:$RA_VER:$ARCH" "$sum"
+    echo "    Saved: $(esde_tilde "$APP_DIR/$RA_NAME") (SHA-256 $sum, remembered for this version)"
+}
 
 CORE_URL="${ESDE_CORE_URL:-https://buildbot.libretro.com/nightly/linux/$ARCH/latest}"
 
@@ -338,7 +417,7 @@ fetch_core() {
     local core="$1" dir="$2" line crc have
     if [ "$DRY" -eq 1 ]; then say "download $core from $CORE_URL (checked against its listed CRC32) into $(esde_tilde "$dir")"; return 0; fi
     safe_url "$CORE_URL/" || { echo "    Unexpected core address: $CORE_URL" >&2; return 1; }
-    line="$(curl -fsSL -m 60 "$CORE_URL/.index-extended" | awk -v z="$core.zip" '$3 == z { print; exit }')"
+    line="$(curl -fsSL -m 60 "$CORE_URL/.index-extended" | awk -v z="$core.zip" '$3 == z && !f { print; f = 1 }')"
     crc="$(awk '{ print tolower($2) }' <<< "$line")"
     [[ "$crc" =~ ^[0-9a-f]{8}$ ]] || { echo "    The buildbot doesn't list $core (or its CRC32) for $ARCH: not downloaded." >&2; return 1; }
     echo "==> Downloading $CORE_URL/$core.zip"
@@ -360,13 +439,25 @@ setup_retroarch() {
     local -a plan=()
     found="$(find_emulator RETROARCH)"
     pkg_detect || true
-    if [ -n "$found" ]; then
+    local mine r
+    mine="$(ours RETROARCH)"
+    if [ -n "$found" ] && [ "$found" != "$mine" ]; then
         echo "    Found RETROARCH: $(esde_tilde "$found") (yours: used as it is)"
-    elif [ -n "$PKG" ] && pkg_available retroarch; then
-        plan+=(retroarch); found="/usr/bin/retroarch"
     else
-        echo "    RETROARCH isn't installed, and $([ -n "$PKG" ] && echo "$PKG has no retroarch package" || echo "no known package manager was found"). Install it yourself: the Flatpak (org.libretro.RetroArch) or the AppImage from retroarch.com in ~/Applications." >&2
-        rc=1; return 1
+        ra_appimage; r=$?
+        if [ "$r" -eq 0 ]; then
+            found="$APP_DIR/$RA_NAME"
+        elif [ "$r" -eq 2 ]; then
+            rc=1; return 1        # a download that went wrong: no silent fallback
+        elif [ -n "$found" ]; then
+            :                     # Curator's AppImage, no newer one to be had
+        elif [ -n "$PKG" ] && pkg_available retroarch; then
+            echo "    Using the system's package instead."
+            plan+=(retroarch); found="/usr/bin/retroarch"
+        else
+            echo "    RETROARCH isn't installed, and $([ -n "$PKG" ] && echo "$PKG has no retroarch package" || echo "no known package manager was found"). Install it yourself: the Flatpak (org.libretro.RetroArch), or the AppImage from retroarch.com in ~/Applications." >&2
+            rc=1; return 1
+        fi
     fi
     if [ -n "$core" ] && [ "$core" != "-" ]; then
         if c="$(find_core "$core")"; then
@@ -383,6 +474,11 @@ setup_retroarch() {
             *org.libretro.RetroArch*) dir="$HOME/.var/app/org.libretro.RetroArch/config/retroarch/cores" ;;
             *) dir="$HOME/.config/retroarch/cores" ;;   # ES-DE's rule names this path as it is
         esac
+        # an AppImage with its portable home: its own cores folder, when ES-DE looks there
+        if [ -d "$found.home" ] || { [ "$DRY" -eq 1 ] && [ "$found" = "$APP_DIR/$RA_NAME" ]; }; then
+            # (grep reads it all: with pipefail, grep -q's early exit would fail the pipe)
+            core_dirs | grep -xF "$found.home/.config/retroarch/cores" > /dev/null && dir="$found.home/.config/retroarch/cores"
+        fi
         fetch_core "$core" "$dir" || { rc=1; return 1; }
     fi
     if [ "$DRY" -eq 0 ]; then
@@ -480,7 +576,10 @@ status_one() {
         [ -n "$name" ] || continue
         label="$(xml_unescape "$label")"
         path="$(find_emulator "$name")"; known=no; reg "$name" && known=yes
-        [ "$name" = RETROARCH ] && pkg_detect && pkg_available retroarch && known=yes
+        if [ "$name" = RETROARCH ]; then
+            { [ "$ARCH" = x86_64 ] && ra_unpacker > /dev/null; } && known=yes
+            pkg_detect && pkg_available retroarch && known=yes
+        fi
         if [ -n "$path" ] && [ "$path" = "$(ours "$name")" ]; then state=curator
         elif [ -n "$path" ]; then state=found
         else state=missing; fi
@@ -491,7 +590,7 @@ status_one() {
                 curator) echo "installed by Curator: $(esde_tilde "$path")" ;;
                 found)   echo "installed: $(esde_tilde "$path")" ;;
                 missing) if [ "$known" = no ]; then echo "not installed (install it yourself)"
-                         elif [ "$name" = RETROARCH ]; then echo "not installed (Curator can install it with $PKG)"
+                         elif [ "$name" = RETROARCH ]; then echo "not installed (Curator can install it: AppImage$([ -n "${PKG:-}" ] && echo ", or $PKG"))"
                          else echo "not installed (Curator can download it)"; fi ;;
             esac)"
         fi
@@ -537,6 +636,7 @@ case "$CMD" in
         for n in $names; do
             echo "==> $n"
             if [ -z "$(ours "$n")" ]; then echo "    Curator's copy is gone (setup downloads it again): skipped"; continue; fi
+            if [ "$n" = RETROARCH ]; then ra_appimage || rc=1; continue; fi
             install_latest "$n" || rc=1
         done ;;
 esac

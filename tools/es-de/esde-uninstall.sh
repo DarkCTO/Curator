@@ -234,18 +234,20 @@ while IFS=$'\t' read -r f name tag; do
         say "delete $(esde_tilde "$f") ($name $tag, downloaded by Curator)"
         act rm -f "$f" "$f.part"
     fi
+    [ -d "$f.home" ] && keep "$(esde_tilde "$f.home") ($name's settings, saves and assets: delete it yourself if you don't need them)"
     forget emulator "$f"
 done < <(rows emulator)
 while IFS=$'\t' read -r f sum; do
     [ -n "$f" ] || continue
     if [ -f "$f" ] && [ "$(sha256sum "$f" | cut -d' ' -f1)" = "$sum" ]; then
-        say "delete $(esde_tilde "$f") (copied there by Curator; the original stays)"
+        say "delete $(esde_tilde "$f") (put there by Curator)"
         if [ "$DRY" -eq 0 ]; then rm -f "$f"; rmdir "$(dirname "$f")" "$(dirname "$(dirname "$f")")" 2>/dev/null || true; fi
     elif [ -e "$f" ]; then
         keep "$(esde_tilde "$f") changed since Curator copied it"
     fi
     forget emufile "$f"
 done < <(rows emufile)
+while IFS=$'\t' read -r k _; do [ -n "$k" ] && forget seen "$k"; done < <(rows seen)
 # system packages: other programs may use them, and removing them needs
 # your password, so they're left to you
 declare -A PKGS=()

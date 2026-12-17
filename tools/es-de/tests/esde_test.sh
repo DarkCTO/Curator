@@ -538,7 +538,8 @@ for n in ("other_libretro.so", "bad_libretro.so"):
     with zipfile.ZipFile(os.path.join(d, n + ".zip"), "w") as z: z.write(os.path.join(d, n), n)
 PYEOF
     printf '2026-01-01 %s other_libretro.so.zip\n2026-01-01 00000000 bad_libretro.so.zip\n' "$(cksum -a crc32b "$W/bb/other_libretro.so" | awk '{ printf "%08x", $1 }')" > "$W/bb/.index-extended"
-    rem() { PATH="$W/bin:$PATH" ESDE_PKG_TOOL="$W/pkgtool" ESDE_CORE_URL="file://$W/bb" em "$@"; }
+    mkdir -p "$W/ra"; : > "$W/ra/empty.html"
+    rem() { PATH="$W/bin:$PATH" ESDE_PKG_TOOL="$W/pkgtool" ESDE_CORE_URL="file://$W/bb" ESDE_RETROARCH_URL="file://$W/ra" ESDE_RETROARCH_LIST="file://$W/ra/empty.html" em "$@"; }
     rem status --tsv retrosys > "$W/o"
     check "RetroArch: installable when the package manager has it" grep -q $'^EMU\tretrosys\tRETROARCH\tFake Core\tmissing\t-\tyes\tyes$' "$W/o"
     rem -n setup retrosys > "$W/o" 2>&1
@@ -556,7 +557,49 @@ PYEOF
     "$T/esde-uninstall.sh" -f > "$W/o" 2>&1
     check "uninstall: system packages left to you, with the command" has "$W/o" "system packages Curator installed with custom: retroarch libretro-fake"
     check "uninstall: the downloaded core deleted" [ ! -e "$HOME/.config/retroarch/cores/other_libretro.so" ]
-    check "uninstall: packages forgotten" not grep -q '^package' "$(esde_manifest)"
+    check "uninstall: packages forgotten" not grep -qs '^package' "$(esde_manifest)"
+    # RetroArch's AppImage from a local fake buildbot (needs bsdtar to make and unpack the .7z)
+    if [ "$(uname -m)" = x86_64 ] && command -v bsdtar > /dev/null; then
+        rm -f "$W/pkgstate"; rm -rf "$W/bin"
+        sed -i 's|            <entry>~/.config/retroarch/cores</entry>|            <entry>~/Applications/RetroArch-Linux-x86_64.AppImage.home/.config/retroarch/cores</entry>\n            <entry>~/.config/retroarch/cores</entry>|' "$W/eres/es_find_rules.xml"
+        sed -i 's|            <entry>curator-test-retroarch</entry>\n        </rule>|&|; s|<emulator name="RETROARCH">|<emulator name="RETROARCH">\n        <rule type="staticpath">\n            <entry>~/Applications/RetroArch-Linux*.AppImage</entry>\n        </rule>|' "$W/eres/es_find_rules.xml"
+        mkra() {   # mkra <version> <content>
+            rm -rf "$W/rasrc"; mkdir -p "$W/rasrc/RetroArch-Linux-x86_64/RetroArch-Linux-x86_64.AppImage.home/.config/retroarch/cores" "$W/ra/$1/linux/x86_64"
+            { printf '\177ELF'; printf '%s' "$2"; } > "$W/rasrc/RetroArch-Linux-x86_64/RetroArch-Linux-x86_64.AppImage"
+            printf 'asset %s' "$1" > "$W/rasrc/RetroArch-Linux-x86_64/RetroArch-Linux-x86_64.AppImage.home/.config/retroarch/asset-$1.txt"
+            printf 'default config' > "$W/rasrc/RetroArch-Linux-x86_64/RetroArch-Linux-x86_64.AppImage.home/.config/retroarch/retroarch.cfg"
+            rm -f "$W/ra/$1/linux/x86_64/RetroArch.7z"
+            ( cd "$W/rasrc" && bsdtar -cf "$W/ra/$1/linux/x86_64/RetroArch.7z" --format 7zip RetroArch-Linux-x86_64 )
+        }
+        mkra 1.0.0 "first"
+        printf '<a href="/stable/0.9.0/">0.9.0</a> <a href="/stable/1.0.0/">1.0.0</a>\n' > "$W/ra/list.html"
+        rai() { ESDE_PKG_TOOL="$W/pkgtool" ESDE_CORE_URL="file://$W/bb" ESDE_RETROARCH_URL="file://$W/ra" ESDE_RETROARCH_LIST="file://$W/ra/list.html" em "$@"; }
+        RA="$AP/RetroArch-Linux-x86_64.AppImage"
+        rai -n setup retro2 > "$W/o" 2>&1
+        check "RetroArch AppImage dry run: says HTTPS only, writes nothing" has "$W/o" "HTTPS only" && [ ! -e "$RA" ]
+        rai setup retro2 > "$W/o" 2>&1
+        check "RetroArch AppImage: the newest version unpacked into the app folder, no package" [ $? -eq 0 ] && [ -x "$RA" ] && [ -d "$RA.home" ] && [ ! -e "$W/pkgstate" ]
+        check "RetroArch AppImage: recorded with its version and SHA-256" grep -q $'^emulator\t'"$RA"$'\tRETROARCH\tv1.0.0$' "$(esde_manifest)" && grep -q $'^seen\tRetroArch.7z:1.0.0:x86_64\t' "$(esde_manifest)"
+        check "RetroArch AppImage: the core goes in its portable home" [ -f "$RA.home/.config/retroarch/cores/other_libretro.so" ]
+        rai setup retro2 > "$W/o" 2>&1
+        check "RetroArch AppImage again: up to date" has "$W/o" "Up to date: ~/Applications/RetroArch-Linux-x86_64.AppImage (v1.0.0)"
+        printf 'my setting' > "$RA.home/.config/retroarch/retroarch.cfg"
+        mkra 1.0.1 "second"; printf '<a href="/stable/1.0.0/">1.0.0</a> <a href="/stable/1.0.1/">1.0.1</a>\n' > "$W/ra/list.html"
+        rai update > "$W/o" 2>&1
+        check "RetroArch update: newer AppImage" [ "$(tail -c 6 "$RA")" = second ] && grep -q $'\tRETROARCH\tv1.0.1$' "$(esde_manifest)"
+        check "RetroArch update: your settings kept, new assets added" [ "$(cat "$RA.home/.config/retroarch/retroarch.cfg")" = "my setting" ] && [ -f "$RA.home/.config/retroarch/asset-1.0.1.txt" ]
+        rm -f "$RA"; sed -i '/^emulator\t.*RetroArch/d' "$(esde_manifest)"
+        mkra 1.0.1 "tampered"
+        rai setup retro2 > "$W/o" 2>&1
+        check "RetroArch: a version that differs from the one seen before is refused" [ $? -ne 0 ] && has "$W/o" "differs from the one Curator got before" && [ ! -e "$RA" ]
+        mkra 1.0.1 "second"
+        rai setup retro2 > /dev/null 2>&1
+        "$T/esde-uninstall.sh" -f > "$W/o" 2>&1
+        check "uninstall: the RetroArch AppImage deleted, its home (settings, saves) kept" [ ! -e "$RA" ] && [ -d "$RA.home" ] && has "$W/o" "settings, saves and assets"
+        rm -rf "$RA.home"
+    else
+        echo "  (RetroArch AppImage tests skipped: need x86_64 and bsdtar)"
+    fi
     em setup fakesys > /dev/null 2>&1
     printf 'my own key' > "$W/eh/mine"; cp "$W/eh/mine" "$XDG_DATA_HOME/alpha/keys/key.bin"
     em setup fakesys > "$W/o" 2>&1

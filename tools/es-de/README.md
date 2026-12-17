@@ -16,7 +16,7 @@ systems from Curator's game tools (see "Systems" below).
 | `esde-install.sh` | Downloads the latest ES-DE AppImage (from ES-DE's own `latest_release.json`, MD5-checked) into `~/Applications`, leaving an up-to-date copy alone. `--emulator <AppImage>` links an emulator there (or `--move`s it) so ES-DE's emulator search finds it, e.g. `Eden*.AppImage` for the Switch. |
 | `esde-roms.sh` | Gives ES-DE one entry per game: `esde-roms.sh switch=~/Games/Switch` fills `~/ROMs/switch` with a launcher per game (merge mode) or a link to each base game (`-m base`), and saves the ROM folder as ES-DE's `ROMDirectory` setting. Your games folder isn't changed. See "One entry per game" below. A system no Curator tool handles yet (e.g. `nes=~/ROMS/nes`, found by the Other systems tool) gets its folder linked as it is instead (`~/ROMs/nes -> ~/ROMS/nes`). `-u <system>` removes the entries or the link. |
 | `esde-launch.sh` | What a launcher runs: gets the game's playable file from its Curator tool (merging it on first start) and starts the emulator. `--prepare` only makes the playable file. |
-| `esde-emulators.sh` | Sets up each system's default emulator, as ES-DE's own system list says (e.g. Eden for the Switch): `setup switch=~/Games/Switch` downloads the latest release from the emulator's site if you don't have it, checks it, and copies the files it needs (the Switch keys); RetroArch and its cores come from the system's package manager (or libretro's buildbot for cores, CRC32-checked). `--emulator RYUJINX` sets up an alternative instead; `status` shows what's installed; `update` updates the emulators it downloaded. See "Emulators" below. |
+| `esde-emulators.sh` | Sets up each system's default emulator, as ES-DE's own system list says (e.g. Eden for the Switch): `setup switch=~/Games/Switch` downloads the latest release from the emulator's site if you don't have it, checks it, and copies the files it needs (the Switch keys); RetroArch comes as its AppImage from libretro's buildbot (or the system's package manager), and its cores from the buildbot (CRC32-checked). `--emulator RYUJINX` sets up an alternative instead; `status` shows what's installed; `update` updates the emulators it downloaded. See "Emulators" below. |
 | `esde-scrape.sh` | Scrapes ScreenScraper for each game in a system's ES-DE folder: description, rating, date, developer, publisher, genre and players into the gamelist, box art, screenshots, logos and more into `downloaded_media`. Matches Curator entries by name and plain files by their hashes; keeps to your account's limits; caches what it found. `account` checks the login. See "Scraping" below. |
 | `esde-cache.sh` | Keeps the merged games cache in check: `status` lists each merged game with its size and when it was last played; `clear [<system>/<id>...]` removes some or all; `fit <bytes>` makes room before a merge (the launchers run it), following the size limit or space-saving mode. See "The cache" below. |
 | `esde-uninstall.sh` | Undoes what the two scripts above did, from their record of it: removes the ROM folder links, the ROM folder if Curator created it (once only ES-DE's own leftovers are in it), the ES-DE AppImage it downloaded and the emulator links it made, moves emulators it moved back, and puts ES-DE's `ROMDirectory` back. Keeps ES-DE's data folder unless `--purge` (with `--backup <file.tar.gz>` to archive it first). |
@@ -117,19 +117,28 @@ release is out. Uninstalling deletes those, and the files it copied unless
 you've changed them since.
 
 **RetroArch**, ES-DE's default for most other systems (NES, SNES,
-PlayStation, ...), publishes no checksummed Linux download (GitHub has only
-its source, and the buildbot's `RetroArch.7z` has no checksum), so Curator
-installs it with the system's package manager (pacman, apt, dnf or zypper),
-whose packages are signed. `sudo` asks for your password in the terminal;
-when there's no terminal, the command is printed for you to run. The core
-that ES-DE's command loads (e.g. `mesen_libretro.so` for the NES) comes from
-the same package manager when it has one (`libretro-mesen`), in the same
-install. Otherwise (no package, or a Flatpak/AppImage RetroArch) it's
-downloaded from libretro's buildbot into the folder ES-DE looks in
-(`~/.config/retroarch/cores`, or the Flatpak's), and checked against the
-CRC32 the buildbot lists for it. A RetroArch you already have is used as it
-is. Uninstalling deletes downloaded cores; system packages are left to you,
-and it prints the command that removes them.
+PlayStation, ...), is installed as its AppImage: the newest stable
+`RetroArch.7z` from libretro's buildbot, unpacked into `~/Applications`
+(`RetroArch-Linux-x86_64.AppImage` and its portable `.home` folder, where
+RetroArch keeps its settings and saves). The buildbot publishes no checksum
+for it and the AppImage has no update information or signature, so only
+HTTPS vouches for the download; Curator records the SHA-256 of each version
+and refuses a later download of the same version that differs. Unpacking
+needs `bsdtar` (libarchive) or `7z`. Where there's no AppImage (only x86_64
+has one) or no way to unpack it, the system's package manager installs it
+instead (pacman, apt, dnf or zypper; signed packages; `sudo` asks for your
+password, or the command is printed when there's no terminal). A RetroArch
+you already have is used as it is.
+
+The core that ES-DE's command loads (e.g. `mesen_libretro.so` for the NES)
+is downloaded from libretro's buildbot, checked against the CRC32 the
+buildbot lists for it, into the folder ES-DE looks in (the AppImage's
+`.home` cores folder, the Flatpak's, or `~/.config/retroarch/cores`); with a
+system RetroArch, the distribution's package (`libretro-mesen`) is used when
+there is one. `update` updates Curator's AppImage, adding new assets to its
+`.home` without touching your settings. Uninstalling deletes the AppImage
+and the downloaded cores but keeps the `.home` folder (your settings and
+saves), and prints how to remove any system packages it installed.
 
 Emulators that Curator doesn't know how to get yet are reported with the
 folders ES-DE looks in, so you can install them yourself. Firmware isn't
