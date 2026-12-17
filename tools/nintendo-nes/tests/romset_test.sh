@@ -195,6 +195,12 @@ bash "$T/$P-group.sh" "$G" > /dev/null 2>&1; echo "keep" > "$G/Hero/notes.txt"
 bash "$T/$P-ungroup.sh" "$G/Hero" > "$W/u2" 2>&1
 check "ungroup a game folder itself; kept while it holds other files" [ -f "$G/Hero (USA).zip" ] && has "$W/u2" "kept Hero/" && [ -f "$G/Hero/notes.txt" ]
 
+echo "== titles in Curator's scan"
+"$T/$P-scan.sh" --curator "$G" > "$W/cur" 2>/dev/null
+check "all three versions carry the game's title" [ "$(grep -c "^GROUP.*"$'\t'"Hero\$" "$W/cur")" -eq 3 ]
+check "a game on its own carries its own" grep -q "^GROUP.*Solo (USA)"$'\t'".*"$'\t'"Solo\$" "$W/cur"
+check "an unknown ROM has no title" [ "$(grep '^GROUP' "$W/cur" | grep Homebrew | awk -F'\t' '{ print NF }')" -eq 4 ]
+
 echo
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

@@ -22,8 +22,11 @@
 #              path<TAB>inner name<TAB>size<TAB>crc<TAB>data crc<TAB>format<TAB>
 #              mapper<TAB>status<TAB>game name<TAB>No-Intro file name
 #   --curator  Curator's scan format (README's "Games"):
-#              GROUP<TAB>id<TAB>name<TAB>summary, FILE<TAB>id<TAB>path<TAB>summary,
-#              ERROR<TAB>message
+#              GROUP<TAB>id<TAB>name<TAB>summary[<TAB>title], FILE<TAB>id<TAB>path<TAB>summary,
+#              ERROR<TAB>message. <title> (when No-Intro's Parent/Clone list
+#              has the game): the game all its versions share, "Adventure
+#              Island" for "Takahashi Meijin no Bouken-jima (Japan)", so
+#              Curator's Games can list the versions as one game
 # With no inputs, scans the folder this script is in.
 set -uo pipefail
 export LC_ALL=C
@@ -46,6 +49,9 @@ done
 
 # the No-Intro list, in memory: DAT["crc:size"]="game\trom name\tregion"
 nes_dat_auto   # the newest No-Intro list first
+if [ "$OUT" = curator ]; then   # and the Parent/Clone list, for the titles
+    source "$NES_DIR/lib/romset.sh"; nes_pc_auto 2>/dev/null
+fi
 declare -A DAT=()
 HAVE_DAT=0
 if nes_dat_ready 2>/dev/null; then
@@ -146,6 +152,13 @@ while IFS=$'\x1f' read -r kind f inner size crc dcrc fmt mapper status game rnam
     GFILES[$id]+="$r"$'\t'"$f"$'\t'"$what; $detail${inner:+; in the archive: $inner}"$'\n'
 done < "$TMP/rows"
 
+# each game's title, from the Parent/Clone list (game<TAB>title)
+declare -A GTITLE=()
+if [ "$OUT" = curator ] && [ -s "${RS_PC_TSV:-}" ] && [ "${#ORDER[@]}" -gt 0 ]; then
+    while IFS=$'\t' read -r n t; do GTITLE[$n]="$t"; done < <(
+        for id in "${ORDER[@]}"; do printf '%s\n' "${GNAME[$id]}"; done | awk -F'\t' 'NR == FNR { w[$0] = 1; next } ($1 in w)' - "$RS_PC_TSV")
+fi
+
 for id in "${ORDER[@]+"${ORDER[@]}"}"; do
     case "${GBEST[$id]}" in 4) s="No-Intro verified" ;; 3) s="No-Intro dump, header differs" ;; 2) s="No-Intro dump, no header" ;; *) s="unknown dump" ;; esac
     [ "$HAVE_DAT" -eq 0 ] && s="not verified"
@@ -154,7 +167,7 @@ for id in "${ORDER[@]+"${ORDER[@]}"}"; do
     [ -z "$m" ] && s+=", ${GFMT[$id]}"
     [ "${GN[$id]}" -gt 1 ] && s+=", ${GN[$id]} copies"
     if [ "$OUT" = curator ]; then
-        printf 'GROUP\t%s\t%s\t%s\n' "$id" "${GNAME[$id]}" "$s"
+        printf 'GROUP\t%s\t%s\t%s%s\n' "$id" "${GNAME[$id]}" "$s" "${GTITLE[${GNAME[$id]}]:+$'\t'${GTITLE[${GNAME[$id]}]}}"
         while IFS=$'\t' read -r _ f fs; do [ -n "$f" ] && printf 'FILE\t%s\t%s\t%s\n' "$id" "$f" "$fs"; done < <(printf '%s' "${GFILES[$id]}" | sort -t$'\t' -k1,1nr -s)
     else
         printf '%s  [%s]\n' "${GNAME[$id]}" "$s"

@@ -68,9 +68,13 @@ and it isn't set when the tool runs alone.
 non-interactive calls:
 - `tui.sh --scan <dir>`: list the games under `<dir>` (subfolders
   included) on stdout, tab-separated, using the tool's own settings:
-  `GROUP<TAB>id<TAB>name<TAB>summary` for each game, then
+  `GROUP<TAB>id<TAB>name<TAB>summary[<TAB>title]` for each game, then
   `FILE<TAB>id<TAB>path<TAB>summary` for each of its files (a file may
   belong to several games), and `ERROR<TAB>message` for unreadable files.
+  The optional `title` names the game that several entries are versions
+  of (regions, revisions). Games lists entries of one tool that share a
+  title as one game, and picking it lists the versions. The NES and SNES
+  tools take it from No-Intro's Parent/Clone list.
   The Switch tool runs `switch-scan.sh --curator` for this.
 - `tui.sh --game <id> <name> <summary> <file>...`: the tool's own menu
   for that game. Exit status 10 means files were moved or created, and
