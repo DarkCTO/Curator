@@ -1,0 +1,43 @@
+# Game files (copyrighted, and huge) - never commit these.
+*.nsp
+*.nsz
+*.xci
+*.xcz
+
+# Merge output - regenerate on demand from your own base/update/DLC files.
+/merged/
+
+# hacpack's own auto-generated build-cache backups.
+/hacpack_backup/
+
+# smtool is built from src/smtool/ via 'make -C src/smtool' - the source
+# is committed, the compiled binary and object files are not (same
+# convention as any other project: build output isn't source).
+/bin/smtool
+/src/smtool/*.o
+
+# Project-local scratch dir (switch-merge.sh sets TMPDIR here so mktemp
+# calls stay off system /tmp) - always cleaned up on exit, but ignore it
+# in case a run gets killed before its own trap fires.
+/tmp/
+
+# Test game files kept out of the project root for tidiness.
+/roms/
+
+# Keys - never commit these under any circumstances.
+*.keys
+prod.keys*
+title.keys*
+
+# Merge logs written by the Curator TUI (tui.sh).
+/logs/
+
+# Test fixtures taken from (or modeled on) real game files stay local:
+# they're copyrighted game data and include a real title key. Only the
+# hand-built synthetic BKTR fixtures and the fixtures README are tracked.
+# tests/run.sh skips any test whose fixture is missing.
+/tests/fixtures/*
+!/tests/fixtures/README.md
+!/tests/fixtures/bktr_header_section1.bin
+!/tests/fixtures/bktr_reloc_2bucket.bin
+!/tests/fixtures/bktr_subsec_2bucket.bin

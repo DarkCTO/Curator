@@ -1,0 +1,43 @@
+# Curator
+
+Curator automates cataloging all of your digital media. Curator decides
+*what* needs doing; its **tools** do the actual jobs for each kind of media
+(reading metadata, merging, converting, and so on).
+
+## Status
+
+Early setup. The first tool is `switch`, for Nintendo Switch games. Right
+now it has one job, `switch-merge` (merge base game + update + DLC into one
+NSP per game). Cataloging itself isn't built yet.
+
+## Running Curator
+
+```
+./curator           # menu: Tools > Switch, ...
+./curator switch    # jump straight to a tool
+```
+
+The terminal UI is plain bash and needs `whiptail` (Arch: `libnewt`).
+`fzf` is optional; when it's installed, the folder browser can search with it.
+
+**Every tool also works on its own.** If you only need one tool and not
+Curator's automation, copy its folder (e.g. `tools/switch/`) anywhere and run
+its own menu, `./tui.sh`. No other part of Curator is needed.
+
+For tool authors: a tool appears under Tools when it has a
+`tools/<name>/tui.sh` with `# curator-tool-name:` and `# curator-tool-desc:`
+header lines. Menu helpers live in `lib/tui.sh`, and each tool bundles an
+identical copy at `tools/<name>/lib/tui.sh` so it stays self-contained. After
+editing `lib/tui.sh`, refresh the copies:
+`for d in tools/*/lib; do cp lib/tui.sh "$d/tui.sh"; done`. A tool's `tui.sh`
+can tell how it was started: the `curator` launcher exports `CURATOR_ROOT`,
+and it isn't set when the tool runs alone.
+
+## Tools
+
+Self-contained utilities live under `tools/`, each in its own folder with
+its own README.
+
+| Tool | What it does |
+| --- | --- |
+| [`switch`](tools/switch/README.md) | Nintendo Switch utilities. Currently `switch-merge.sh`, which merges Nintendo Switch base game + update + DLC files (`.nsp`/`.xci`) into one installable NSP per title. Requires your own `prod.keys`. Build the fast path once with `make -C tools/switch/src/smtool`, or run with `--pure`. |

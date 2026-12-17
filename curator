@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# curator - Curator's terminal UI.
+#
+#   ./curator              open the main menu
+#   ./curator <tool>       jump straight to a tool, e.g. ./curator switch
+#
+# Tools are discovered automatically: any tools/<name>/tui.sh is listed
+# under Tools. A tool's tui.sh declares its menu entry with two header
+# comment lines:
+#   # curator-tool-name: Switch
+#   # curator-tool-desc: One-line description
+set -uo pipefail
+
+CURATOR_ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+export CURATOR_ROOT
+source "$CURATOR_ROOT/lib/tui.sh"
+tui_require
+
+# Prints "<dir>\t<name>\t<description>" for every tool with a tui.sh.
+discover_tools() {
+    local tui dir name desc
+    for tui in "$CURATOR_ROOT"/tools/*/tui.sh; do
+        [ -f "$tui" ] || continue
+        dir="$(basename "$(dirname "$tui")")"
+        name="$(sed -n 's/^# curator-tool-name: *//p' "$tui" | head -n1)"
+        desc="$(sed -n 's/^# curator-tool-desc: *//p' "$tui" | head -n1)"
+        printf '%s\t%s\t%s\n' "$dir" "${name:-$dir}" "$desc"
+    done
+}
+
+run_tool() {
+    local dir="$1"
+    local tui="$CURATOR_ROOT/tools/$dir/tui.sh"
+    if [ ! -f "$tui" ]; then
+        echo "Unknown tool: $dir" >&2
+        echo "Available: $(discover_tools | cut -f1 | tr '\n' ' ')" >&2
+        return 1
+    fi
+    bash "$tui"
+}
+
+tools_menu() {
+    local -a items=()
+    local dir name desc choice
+    while IFS=$'\t' read -r dir name desc; do
+        items+=("$dir" "$name - $desc")
+    done < <(discover_tools)
+    if [ "${#items[@]}" -eq 0 ]; then
+        TUI_BACKTITLE="Curator > Tools" tui_msg "Tools" "No tools found under tools/."
+        return
+    fi
+    while true; do
+        TUI_BACKTITLE="Curator > Tools"
+        choice="$(tui_menu "Tools" "Pick a tool:" "${items[@]}")" || return
+        run_tool "$choice"
+    done
+}
+
+about() {
+    TUI_BACKTITLE="Curator > About"
+    tui_msg "About Curator" "Curator: a toolkit for organizing digital media.
+
+Location: $(tui_tilde "$CURATOR_ROOT")
+Tools:    $(discover_tools | cut -f2 | paste -sd, - | sed 's/,/, /g')
+
+Keys: arrow keys to move, Enter to select, Tab to reach the buttons, Esc to go back."
+}
+
+main_menu() {
+    local choice
+    while true; do
+        TUI_BACKTITLE="Curator"
+        choice="$(TUI_CANCEL_LABEL="Quit" tui_menu "Curator" "What would you like to do?" \
+            "Tools" "Utilities for specific kinds of media" \
+            "About" "About Curator and how to use this menu")" || break
+        case "$choice" in
+            Tools) tools_menu ;;
+            About) about ;;
+        esac
+    done
+    clear
+}
+
+if [ $# -gt 0 ]; then
+    run_tool "$1"
+    clear
+else
+    main_menu
+fi
