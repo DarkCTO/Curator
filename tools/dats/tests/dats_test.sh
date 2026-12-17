@@ -37,6 +37,7 @@ listing() {   # write the API listing from the files in $NI
 }
 mkdat "$NI/Nintendo - Super Nintendo Entertainment System.dat" "Nintendo - Super Nintendo Entertainment System" "20261201-000000"
 mkdat "$NI/Nintendo - Game Boy.dat" "Nintendo - Game Boy" "20261101-000000"
+mkdat "$NI/Commodore - Amiga.dat" "Commodore - Amiga" "20261101-000000"
 listing
 export DATS_NOINTRO_API="file://$W/ni.json"
 
@@ -68,7 +69,17 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def send(self, body_too):
         p = self.path
-        if p == "/downloads/":
+        if "?download=" in p and os.path.exists(os.path.join(root, "tosec.zip")):   # TOSEC's pack
+            data = open(os.path.join(root, "tosec.zip"), "rb").read()
+            self.send_response(200); self.send_header("Content-Type", "application/x-zip")
+            self.send_header("Content-Disposition", 'attachment; filename="%s"' % open(os.path.join(root, "tosec.name")).read())
+        elif p == "/downloads":                                                    # TOSEC's releases
+            data = open(os.path.join(root, "tosec.html"), "rb").read()
+            self.send_response(200); self.send_header("Content-Type", "text/html")
+        elif p.startswith("/downloads/category/") and os.path.exists(os.path.join(root, "cat-" + p.split("/")[3] + ".html")):
+            data = open(os.path.join(root, "cat-" + p.split("/")[3] + ".html"), "rb").read()
+            self.send_response(200); self.send_header("Content-Type", "text/html")
+        elif p == "/downloads/":
             data = open(os.path.join(root, "downloads.html"), "rb").read()
             self.send_response(200); self.send_header("Content-Type", "text/html")
         elif p.startswith("/datfile/") and os.path.exists(os.path.join(root, p.split("/")[2] + ".zip")):
@@ -90,7 +101,33 @@ EOF
 python3 -I "$W/bin/srv.py" "$RD" "$W/port" & SRV_PID=$!
 for _ in $(seq 50); do [ -s "$W/port" ] && break; sleep 0.1; done
 [ -s "$W/port" ] || { echo "the test server didn't start"; exit 1; }
-export DATS_REDUMP_URL="http://127.0.0.1:$(cat "$W/port")"
+export DATS_REDUMP_URL="http://127.0.0.1:$(cat "$W/port")" DATS_TOSEC_URL="http://127.0.0.1:$(cat "$W/port")"
+export DATS_PACK_DIR="$W/packs"
+
+# ---------------------------------------------------------------- fake TOSEC
+tosec_release() {   # tosec_release <category> <date> <dat names...> - a release page and its pack
+    local cat="$1" date="$2" d="$W/mkt/$1" n; shift 2
+    rm -rf "$d"; mkdir -p "$d"
+    for n in "$@"; do
+        mkdir -p "$d/$(dirname "$n")"
+        printf '<?xml version="1.0"?>\n<datafile>\n\t<header>\n\t\t<name>%s</name>\n\t\t<category>TOSEC</category>\n\t\t<version>%s</version>\n\t</header>\n</datafile>\n' "$(basename "$n" .dat)" "$date" > "$d/$n"
+    done
+    echo "readme" > "$d/readme.txt"
+    ( cd "$d" && python3 -I -c 'import sys, zipfile, os
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    for r, _, fs in os.walk("."):
+        for f in fs: z.write(os.path.join(r, f), os.path.relpath(os.path.join(r, f), "."))' "$RD/tosec.zip" )
+    printf 'TOSEC - DAT Pack - Complete (%s) (TOSEC-v%s).zip' "$#" "$date" > "$RD/tosec.name"
+    printf '<html><a href="/downloads/category/%s?download=1:tosec-dat-pack-complete-%s">pack</a></html>' "$cat" "$date" > "$RD/cat-$cat.html"
+    { printf '<html>'; for c in "$RD"/cat-*.html; do c="$(basename "$c" .html)"; printf '<a href="/downloads/category/%s">r</a>' "${c#cat-}"; done
+      printf '<a href="/downloads/category/22-datfiles">dats</a></html>'; } > "$RD/tosec.html"
+}
+tosec_release 59-2025-03-13 2025-03-13 \
+    "TOSEC/Commodore Amiga - Games - [ADF] (TOSEC-v2025-01-30_CM).dat" \
+    "TOSEC/Commodore Amiga - Demos (TOSEC-v2024-01-01_CM).dat" \
+    "TOSEC/Commodore Amiga CD32 - Games (TOSEC-v2024-01-01_CM).dat" \
+    "TOSEC-ISO/Commodore Amiga - Games - [ISO] (TOSEC-v2023-01-01_CM).dat" \
+    "TOSEC-PIX/Commodore Amiga - Manuals (TOSEC-v2020-01-01_CM).dat"
 
 # ---------------------------------------------------------------- list
 out="$(bash "$D" list 2>&1)"
@@ -189,11 +226,81 @@ has "$out" "not a DAT" "import junk"
 out="$(bash "$D" get gb --force 2>&1)"
 has "$out" "updated: No-Intro Nintendo - Game Boy" "--force replaces an import"
 
+# ---------------------------------------------------------------- TOSEC
+out="$(bash "$D" list 2>&1)"
+has "$out" "TOSEC: dats.sh list tosec (downloads" "list mentions TOSEC without downloading"
+[ ! -e "$DATS_PACK_DIR" ] && ok || bad "list downloaded the TOSEC pack"
+out="$(bash "$D" -n get amiga 2>&1)"
+has "$out" "would: download the TOSEC DAT pack of 2025-03-13" "dry run pack"
+has "$out" "would: get TOSEC: Commodore Amiga (from the pack of 2025-03-13)" "dry run platform"
+out="$(bash "$D" list tosec 2>&1)"
+has "$out" "TOSEC (tosecdev.org, pack of 2025-03-13)" "list tosec"
+has "$out" "  Commodore Amiga  (3)" "list tosec counts TOSEC and TOSEC-ISO, not PIX"
+has "$out" "  Commodore Amiga CD32  (1)" "list tosec CD32"
+[ -f "$DATS_PACK_DIR/TOSEC-2025-03-13.zip" ] && ok || bad "pack kept"
+out="$(bash "$D" get amiga 2>&1)"; r=$?
+[ "$r" -eq 0 ] && ok || bad "get amiga exit $r: $out"
+has "$out" "got: TOSEC Commodore Amiga (3 DATs, 2025-03-13)" "get amiga"
+has "$out" "got: No-Intro Commodore - Amiga" "get amiga gets every source"
+A="$DATS_DIR/tosec/Commodore Amiga"
+[ -f "$A/Commodore Amiga - Games - [ADF].dat" ] && [ -f "$A/Commodore Amiga - Games - [ISO].dat" ] && [ -f "$A/Commodore Amiga - Demos.dat" ] && ok || bad "amiga DATs: $(ls "$A")"
+[ ! -e "$A/Commodore Amiga - Manuals.dat" ] && ok || bad "PIX DAT taken"
+[ ! -e "$DATS_DIR/tosec/Commodore Amiga CD32" ] && ok || bad "CD32 taken for amiga"
+rm -f "$RD/tosec.zip"   # from now on the pack can't be downloaded again
+out="$(bash "$D" get amiga 2>&1)"
+has "$out" "up to date: TOSEC Commodore Amiga" "second get amiga"
+out="$(bash "$D" get "tosec:commodore amiga cd32" 2>&1)"
+has "$out" "got: TOSEC Commodore Amiga CD32 (1 DATs" "another platform from the kept pack"
+out="$(bash "$D" path amiga)"
+[ "$(wc -l <<< "$out")" -eq 4 ] && ok || bad "path amiga: $out"
+out="$(bash "$D" status)"
+has "$out" "tosec     Commodore Amiga  (3 DATs; pack of 2025-03-13" "status tosec"
+out="$(bash "$D" list 2>&1)"
+has "$out" "  Commodore Amiga  (3)  [have]" "list shows the kept pack"
+out="$(bash "$D" get tosec:Nope 2>&1)"; r=$?
+[ "$r" -ne 0 ] && ok || bad "unknown platform should fail"
+has "$out" "TOSEC has no platform named \"Nope\"" "unknown platform"
+
+# a newer release: downloaded once, platforms updated, the old pack removed
+tosec_release 60-2025-09-01 2025-09-01 \
+    "TOSEC/Commodore Amiga - Games - [ADF] (TOSEC-v2025-08-30_CM).dat" \
+    "TOSEC/Commodore Amiga - Demos (TOSEC-v2025-08-01_CM).dat" \
+    "TOSEC/Commodore Amiga - Applications (TOSEC-v2025-08-01_CM).dat" \
+    "TOSEC/Commodore Amiga CD32 - Games (TOSEC-v2025-08-01_CM).dat" \
+    "TOSEC-ISO/Commodore Amiga - Games - [ISO] (TOSEC-v2025-08-01_CM).dat"
+out="$(bash "$D" update 2>&1)"
+has "$out" "updated: TOSEC Commodore Amiga (4 DATs, 2025-09-01)" "update amiga"
+has "$out" "updated: TOSEC Commodore Amiga CD32 (1 DATs, 2025-09-01)" "update cd32"
+[ "$(grep -c 'Downloading the TOSEC DAT pack' <<< "$out")" -eq 1 ] && ok || bad "pack downloaded more than once: $out"
+[ ! -e "$DATS_PACK_DIR/TOSEC-2025-03-13.zip" ] && [ -f "$DATS_PACK_DIR/TOSEC-2025-09-01.zip" ] && ok || bad "old pack not replaced: $(ls "$DATS_PACK_DIR")"
+
+# a broken newer pack is discarded; offline, the kept pack is used
+tosec_release 61-2026-01-01 2026-01-01 "TOSEC/Commodore Amiga - Demos (TOSEC-v2026-01-01_CM).dat"
+echo "not a zip" > "$RD/tosec.zip"
+out="$(bash "$D" update 2>&1)"
+has "$out" "isn't a whole zip of TOSEC DATs: discarded" "broken pack"
+[ -f "$A/Commodore Amiga - Applications.dat" ] && ok || bad "broken pack changed the DATs"
+out="$(DATS_TOSEC_URL="http://127.0.0.1:1" bash "$D" get tosec:"Commodore Amiga" --force 2>&1)"
+has "$out" "Using the TOSEC pack here (2025-09-01)" "offline uses the kept pack"
+has "$out" "updated: TOSEC Commodore Amiga (4 DATs, 2025-09-01)" "offline --force"
+
+# import: TOSEC's pack zip, and a single TOSEC DAT
+cp "$DATS_PACK_DIR/TOSEC-2025-09-01.zip" "$W/TOSEC - DAT Pack - Complete (5) (TOSEC-v2025-09-01).zip"
+out="$(DATS_PACK_DIR="$W/packs2" bash "$D" import "$W/TOSEC - DAT Pack - Complete (5) (TOSEC-v2025-09-01).zip" 2>&1)"
+has "$out" "The TOSEC pack of 2025-09-01 is ready" "import pack"
+[ -f "$W/packs2/TOSEC-2025-09-01.zip" ] && ok || bad "imported pack kept"
+printf '<?xml version="1.0"?>\n<datafile>\n\t<header>\n\t\t<name>Sinclair ZX Spectrum - Games - [TZX]</name>\n\t\t<category>TOSEC</category>\n\t\t<version>2026-02-02</version>\n\t</header>\n</datafile>\n' > "$W/zx.dat"
+out="$(bash "$D" import "$W/zx.dat" 2>&1)"
+has "$out" "imported: TOSEC Sinclair ZX Spectrum - Games - [TZX] (2026-02-02)" "import TOSEC DAT"
+[ -f "$DATS_DIR/tosec/Sinclair ZX Spectrum/Sinclair ZX Spectrum - Games - [TZX].dat" ] && ok || bad "imported TOSEC DAT file"
+out="$(DATS_TOSEC_URL="http://127.0.0.1:1" bash "$D" update 2>&1)"
+has "$out" "kept: TOSEC Sinclair ZX Spectrum (you imported it" "update keeps a TOSEC import"
+
 # ---------------------------------------------------------------- systems.tsv sanity
-bad_lines="$(awk -F'\t' '!/^#/ && NF && (NF != 3 || ($2 != "no-intro" && $2 != "redump"))' "$T/systems.tsv")"
+bad_lines="$(awk -F'\t' '!/^#/ && NF && (NF != 3 || ($2 != "no-intro" && $2 != "redump" && $2 != "tosec"))' "$T/systems.tsv")"
 [ -z "$bad_lines" ] && ok || bad "systems.tsv lines: $bad_lines"
-dups="$(awk -F'\t' '!/^#/ && NF { print $1 }' "$T/systems.tsv" | sort | uniq -d)"
-[ -z "$dups" ] && ok || bad "systems.tsv duplicate systems: $dups"
+dups="$(awk -F'\t' '!/^#/ && NF { print $1 "\t" $2 "\t" $3 }' "$T/systems.tsv" | sort | uniq -d)"
+[ -z "$dups" ] && ok || bad "systems.tsv duplicate lines: $dups"
 
 echo "dats: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

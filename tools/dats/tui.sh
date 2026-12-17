@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # curator-tool-name: DATs
-# curator-tool-desc: No-Intro and Redump lists: get the latest, keep them up to date
+# curator-tool-desc: No-Intro, Redump and TOSEC lists: get the latest, keep them up to date
 #
 # tui.sh - menu for dats.sh: the No-Intro and Redump DATs (lists of known
 # good dumps that games are verified against).
@@ -9,7 +9,8 @@
 #   Yours         the DATs for the system folders in your games folder
 #   No-Intro      pick No-Intro DATs (cartridge systems)
 #   Redump        pick Redump DATs (disc systems)
-#   Everything    every DAT of both
+#   TOSEC         pick TOSEC platforms (home computers, older systems)
+#   Everything    every DAT of all three
 #   Update        refresh the ones you have (only changed ones download)
 #   Import        a DAT or zip you downloaded (DAT-o-MATIC's daily pack)
 #   Logs
@@ -71,8 +72,13 @@ logs_menu() {
 # pick_screen <source> - a checklist of what the source offers
 pick_screen() {
     local src="$1" label tmp picked
-    label="$([ "$src" = redump ] && echo Redump || echo No-Intro)"
-    tui_info "Reading what $label offers..."
+    case "$src" in redump) label=Redump ;; tosec) label=TOSEC ;; *) label=No-Intro ;; esac
+    if [ "$src" = tosec ] && ! ls "${DATS_PACK_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/curator/dats}"/TOSEC-*.zip > /dev/null 2>&1; then
+        tui_yesno "TOSEC" "TOSEC publishes all its DATs as one pack, about 100 MB. It's downloaded once (and again only when a newer release is out), then every platform comes from it." "Download" "Cancel" || return
+        clear; echo "Downloading TOSEC's DAT pack..."
+    else
+        tui_info "Reading what $label offers..."
+    fi
     tmp="$(mktemp)"
     if ! "$DATS_SH" list --tsv "$src" > "$tmp" 2> "$tmp.err" || [ ! -s "$tmp" ]; then
         tui_msg "$label" "Couldn't read what $label offers:
@@ -82,7 +88,7 @@ $(tail -n 3 "$tmp.err")"
     fi
     local -a items=()
     while IFS=$'\t' read -r _ id name have; do
-        items+=("$id" "$([ "$src" = redump ] && echo "$name")$([ "$have" = 1 ] && echo "  (have)")" "$([ "$have" = 1 ] && echo ON || echo OFF)")
+        items+=("$id" "$([ "$src" != no-intro ] && echo "$name")$([ "$have" = 1 ] && echo "  (have)")" "$([ "$have" = 1 ] && echo ON || echo OFF)")
     done < "$tmp"
     rm -f "$tmp" "$tmp.err"
     picked="$(tui_checklist "$label DATs" "Space ticks a DAT, Enter gets the ticked ones (ones you have are only downloaded again if they changed)." "${items[@]}")" || return
@@ -96,13 +102,14 @@ main() {
     local choice quit="Back" f
     [ "$STANDALONE" -eq 1 ] && quit="Quit"
     while true; do
-        choice="$(TUI_CANCEL_LABEL="$quit" tui_menu "DATs" "No-Intro (cartridge systems) and Redump (discs) list every known good dump; games are verified against them. Get the latest ones here.
+        choice="$(TUI_CANCEL_LABEL="$quit" tui_menu "DATs" "No-Intro (cartridge systems), Redump (discs) and TOSEC (home computers, older systems) list every known good dump; games are verified against them. Get the latest ones here.
 Kept in $(tui_tilde "${DATS_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/curator/dats}")" \
             "Status"     "The DATs you have" \
             "Yours"      "Get the DATs for the systems in your games folder" \
             "No-Intro"   "Pick No-Intro DATs" \
             "Redump"     "Pick Redump DATs" \
-            "Everything" "Get every No-Intro and Redump DAT" \
+            "TOSEC"      "Pick TOSEC platforms" \
+            "Everything" "Get every No-Intro, Redump and TOSEC DAT" \
             "Update"     "Refresh the ones you have (only changed ones download)" \
             "Import"     "A DAT or zip you downloaded (e.g. DAT-o-MATIC's daily pack)" \
             "Logs"       "Logs of past runs")" || break
@@ -113,7 +120,8 @@ Kept in $(tui_tilde "${DATS_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/curator/da
                 tui_yesno "Yours" "Get these?" "Get" "Cancel" && run_job "Your systems" get "$DATS_SH" get --mine ;;
             No-Intro)   pick_screen no-intro ;;
             Redump)     pick_screen redump ;;
-            Everything) tui_yesno "Everything" "Download every No-Intro and Redump DAT (about 150 files)? Ones you have are only downloaded again if they changed." "Get" "Cancel" \
+            TOSEC)      pick_screen tosec ;;
+            Everything) tui_yesno "Everything" "Download every No-Intro, Redump and TOSEC DAT (about 4,900 files, about 500 MB unpacked)? Ones you have are only downloaded again if they changed." "Get" "Cancel" \
                             && run_job "Everything" get "$DATS_SH" get --all ;;
             Update)     run_job "Update" update "$DATS_SH" update ;;
             Import)     f="$(tui_pick_file "A DAT file or a zip of them" "$HOME/Downloads/")" && run_job "Import" import "$DATS_SH" import "$f" ;;

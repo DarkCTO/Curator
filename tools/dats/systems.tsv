@@ -1,8 +1,12 @@
-# ES-DE system -> the DAT that lists its games, tab-separated:
+# ES-DE system -> the DATs that list its games, tab-separated (a system
+# can have one line per source):
 #   SYSTEM  ES-DE's name for it (es_systems.xml <name>)
-#   SOURCE  no-intro (cartridges, downloads) or redump (discs)
+#   SOURCE  no-intro (cartridges, downloads), redump (discs) or tosec
+#           (home computers and older systems, where TOSEC is the main
+#           catalog)
 #   DAT     No-Intro: the DAT's name (libretro-database's file, without .dat);
-#           Redump: its code on redump.org (redump.org/datfile/<code>/)
+#           Redump: its code on redump.org (redump.org/datfile/<code>/);
+#           TOSEC: the platform (every DAT named "<platform> - ...")
 nes	no-intro	Nintendo - Nintendo Entertainment System
 famicom	no-intro	Nintendo - Nintendo Entertainment System
 fds	no-intro	Nintendo - Family Computer Disk System
@@ -107,3 +111,55 @@ archimedes	redump	arch
 j2me	no-intro	Mobile - J2ME
 palm	no-intro	Mobile - Palm OS
 symbian	no-intro	Mobile - Symbian
+adam	tosec	Coleco ColecoVision ADAM
+amiga	tosec	Commodore Amiga
+amiga600	tosec	Commodore Amiga
+amiga1200	tosec	Commodore Amiga
+amigacd32	tosec	Commodore Amiga CD32
+cdtv	tosec	Commodore Amiga CDTV
+amstradcpc	tosec	Amstrad CPC
+gx4000	tosec	Amstrad GX4000
+apple2	tosec	Apple II
+apple2gs	tosec	Apple IIGS
+archimedes	tosec	Acorn Archimedes
+astrocde	tosec	Bally Professional Arcade & Astrocade
+atari800	tosec	Atari 8bit
+atarixe	tosec	Atari 8bit
+atarist	tosec	Atari ST
+bbcmicro	tosec	Acorn BBC
+electron	tosec	Acorn Electron
+c64	tosec	Commodore C64
+vic20	tosec	Commodore VIC20
+plus4	tosec	Commodore C16, C116 & Plus-4
+coco	tosec	Tandy Radio Shack TRS-80 Color Computer
+dragon32	tosec	Dragon Data Dragon
+tanodragon	tosec	Dragon Data Dragon
+dos	tosec	IBM PC Compatibles
+pc	tosec	IBM PC Compatibles
+fm7	tosec	Fujitsu FM-7
+fmtowns	tosec	Fujitsu FM Towns
+gamate	tosec	Bit Corporation Gamate
+megaduck	tosec	Creatronic Mega Duck & Cougar Boy
+moto	tosec	Thomson MO5
+moto	tosec	Thomson MO6
+moto	tosec	Thomson TO7
+moto	tosec	Thomson TO8, TO8D, TO9, TO9+
+to8	tosec	Thomson TO8, TO8D, TO9, TO9+
+msx	tosec	MSX MSX
+msx1	tosec	MSX MSX
+msx2	tosec	MSX MSX2
+msxturbor	tosec	MSX TurboR
+multivision	tosec	Tsukuda Original Othello Multivision
+oric	tosec	Tangerine Oric-1 & Oric Atmos
+pc88	tosec	NEC PC-8801
+pc98	tosec	NEC PC-9801
+samcoupe	tosec	MGT Sam Coupe
+spectravideo	tosec	Spectravideo SVI-318 & SVI-328
+ti99	tosec	Texas Instruments TI-99 4A
+trs-80	tosec	Tandy Radio Shack TRS-80 Model I
+trs-80	tosec	Tandy Radio Shack TRS-80 Model III
+trs-80	tosec	Tandy Radio Shack TRS-80 Model 4
+x1	tosec	Sharp X1
+x68000	tosec	Sharp X68000
+zx81	tosec	Sinclair ZX81
+zxspectrum	tosec	Sinclair ZX Spectrum
