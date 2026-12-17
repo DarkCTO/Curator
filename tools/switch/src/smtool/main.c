@@ -45,6 +45,8 @@ int cmd_ncz_nca_info(int argc, char **argv);
 int cmd_ncz_sections(int argc, char **argv);
 int cmd_ncz_compress(int argc, char **argv);
 int cmd_ncz_decompress(int argc, char **argv);
+int cmd_nca_decrypt(int argc, char **argv);
+int cmd_nca_encrypt(int argc, char **argv);
 
 int main(int argc, char **argv) {
     if (argc < 2) {
@@ -83,7 +85,9 @@ int main(int argc, char **argv) {
             "  ncz-nca-info <container> <offset> --keys <keys_file>\n"
             "  ncz-sections <container> <offset> <nca_size> --keys <keys_file> [--titlekey <hex32>]\n"
             "  ncz-compress <container> <offset> <nca_size> <sections_file> --level <1-22> [--long] [--threads <n>] [--block <exp>]\n"
-            "  ncz-decompress <container> <offset> <ncz_size>\n");
+            "  ncz-decompress <container> <offset> <ncz_size>\n"
+            "  nca-decrypt <container> <offset> <nca_size> --keys <keys_file> [--titlekey <hex32>] [--compat]\n"
+            "  nca-encrypt <container> <offset> <nca_size> --keys <keys_file> [--titlekey <hex32>] [--compat]\n");
         return 1;
     }
 
@@ -124,6 +128,8 @@ int main(int argc, char **argv) {
     if (strcmp(sub, "ncz-sections") == 0) return cmd_ncz_sections(sargc, sargv);
     if (strcmp(sub, "ncz-compress") == 0) return cmd_ncz_compress(sargc, sargv);
     if (strcmp(sub, "ncz-decompress") == 0) return cmd_ncz_decompress(sargc, sargv);
+    if (strcmp(sub, "nca-decrypt") == 0) return cmd_nca_decrypt(sargc, sargv);
+    if (strcmp(sub, "nca-encrypt") == 0) return cmd_nca_encrypt(sargc, sargv);
 
     fprintf(stderr, "smtool: unknown subcommand '%s'\n", sub);
     return 1;

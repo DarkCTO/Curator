@@ -68,6 +68,9 @@ _ncz_read_hex() {
 # 0x000-0xC00 where sectors not loaded are zeros. Sector 1 = main header
 # (0x200-0x3FF), sectors 2-5 = fs headers 0-3. Sector 0 (signatures) is
 # never needed. ~0.7s per sector, hence loading only what's needed.
+# A header stored in the clear (a decrypted NCA, "NCA3" readable as is) is
+# detected on the first load after ncz_header_reset and read without
+# decrypting; NCZ_HDR_PLAIN says which it was.
 ncz_header_load() {
     local src="$1" base="$2"
     shift 2
@@ -76,24 +79,32 @@ ncz_header_load() {
     [ "${#hk}" -ge 64 ] || { echo "header_key not found in $KEYS" >&2; return 1; }
     k1="${hk:0:32}" k2="${hk:32:32}"
     NCZ_HDR="${NCZ_HDR:-}"
-    [ "${#NCZ_HDR}" -eq $(( 0xC00 * 2 )) ] || NCZ_HDR="$(printf '%06144d' 0)"
+    if [ "${#NCZ_HDR}" -ne $(( 0xC00 * 2 )) ]; then
+        NCZ_HDR="$(printf '%06144d' 0)"
+        NCZ_HDR_PLAIN=0
+        if [ "$(_ncz_read_hex "$src" $(( base + 0x200 )) 4)" = "4e434133" ]; then NCZ_HDR_PLAIN=1; fi
+    fi
     for s in "$@"; do
         ct="$(_ncz_read_hex "$src" $(( base + s * 0x200 )) 512)"
         [ "${#ct}" -eq 1024 ] || { echo "could not read NCA header sector $s" >&2; return 1; }
-        NCZ_HDR="${NCZ_HDR:0:$(( s * 1024 ))}$(xts_decrypt_sector "$k1" "$k2" "$s" "$ct")${NCZ_HDR:$(( (s + 1) * 1024 ))}"
+        if [ "$NCZ_HDR_PLAIN" -eq 0 ]; then ct="$(xts_decrypt_sector "$k1" "$k2" "$s" "$ct")"; fi
+        NCZ_HDR="${NCZ_HDR:0:$(( s * 1024 ))}$ct${NCZ_HDR:$(( (s + 1) * 1024 ))}"
     done
 }
 
 # ncz_header_reset - forget the previous NCA's header.
-ncz_header_reset() { NCZ_HDR=""; }
+NCZ_HDR_PLAIN=0
+ncz_header_reset() { NCZ_HDR=""; NCZ_HDR_PLAIN=0; }
 
 _ncz_hdr_byte() { echo $(( 16#${NCZ_HDR:$(( $1 * 2 )):2} )); }
 _ncz_hdr_raw()  { printf '%s' "${NCZ_HDR:$(( $1 * 2 )):$(( $2 * 2 ))}"; }
 
 # ncz_nca_basic_info - after loading sector 1. Sets NCA_MAGIC_OK,
 # NCA_CONTENT_TYPE (0 Program, 1 Meta, 2 Control, 3 Manual, 4 Data,
-# 5 PublicData), NCA_MKEY_REV, NCA_KAEK_INDEX, NCA_RIGHTS_ID.
+# 5 PublicData), NCA_MKEY_REV, NCA_KAEK_INDEX, NCA_RIGHTS_ID, and NCA_PLAIN
+# (1 = header stored in the clear: a decrypted NCA).
 ncz_nca_basic_info() {
+    NCA_PLAIN="$NCZ_HDR_PLAIN"
     NCA_MAGIC_OK=0
     [ "$(_ncz_hdr_raw $((0x200)) 4)" = "4e434133" ] && NCA_MAGIC_OK=1   # "NCA3"
     NCA_CONTENT_TYPE="$(_ncz_hdr_byte $((0x205)))"
@@ -228,7 +239,11 @@ _ncz_bktr_sections() {
     tbl_off="$(_ncz_le_int "$NCZ_HDR" $(( fs + 0x120 )) 8)"
     tbl_size="$(_ncz_le_int "$NCZ_HDR" $(( fs + 0x128 )) 8)"
     tbl="$(mktemp)"
-    ncz_decrypt_range "$src" "$base" $(( sec_off + tbl_off )) "$tbl_size" "$key" "$base_ctr" > "$tbl"
+    if [ "${NCZ_DATA_PLAIN:-0}" -eq 1 ]; then   # a decrypted NCA holds the table in the clear
+        _ncz_raw "$src" $(( base + sec_off + tbl_off )) "$tbl_size" > "$tbl"
+    else
+        ncz_decrypt_range "$src" "$base" $(( sec_off + tbl_off )) "$tbl_size" "$key" "$base_ctr" > "$tbl"
+    fi
     local -a offs=() ctrs=()
     local o c table_end=""
     while read -r o c; do
@@ -248,6 +263,114 @@ _ncz_bktr_sections() {
     done
     tail_off=$(( sec_off + table_end ))
     echo "$tail_off $(( sec_off + sec_size - tail_off )) 3 $key $base_ctr"
+}
+
+# ---------------------------------------------------------------- decrypt / encrypt
+
+# --compat records each section's original crypto type in reserved bytes of
+# its fs header (0x1D0-0x200 is reserved in every NCA3 version; the tag is
+# written only when those bytes are zero) so encrypting restores it
+# exactly: "CURC" at 0x1F8, the type at 0x1FC.
+NCZ_COMPAT_TAG_OFF=$((0x1F8))
+NCZ_COMPAT_TAG=43555243
+
+# _ncz_hdr_set <offset> <hex> - overwrite bytes of NCZ_HDR.
+_ncz_hdr_set() { NCZ_HDR="${NCZ_HDR:0:$(( $1 * 2 ))}$2${NCZ_HDR:$(( $1 * 2 + ${#2} ))}"; }
+
+# _ncz_set_fs_type <fs_index> <crypto_type> - in NCZ_HDR: sets the fs
+# section's crypto type and recomputes its fs header hash (main header
+# 0x280 + index*0x20 = SHA-256 of the 0x200-byte fs header).
+_ncz_set_fs_type() {
+    local i="$1" fs=$(( 0x400 + $1 * 0x200 )) hash
+    NCZ_HDR="${NCZ_HDR:0:$(( (fs + 4) * 2 ))}$(printf '%02x' "$2")${NCZ_HDR:$(( (fs + 5) * 2 ))}"
+    hash="$(printf '%s' "${NCZ_HDR:$(( fs * 2 )):1024}" | xxd -r -p | sha256sum | cut -c1-64)"
+    NCZ_HDR="${NCZ_HDR:0:$(( (0x280 + i * 0x20) * 2 ))}$hash${NCZ_HDR:$(( (0x280 + i * 0x20 + 0x20) * 2 ))}"
+}
+
+# ncz_nca_crypt <container> <base> <nca_size> <titlekey_or_empty> <encrypt 0|1> <compat 0|1>
+# Decrypts (encrypt=0) or encrypts (encrypt=1) one NCA to stdout - the
+# bash counterpart of smtool's nca-decrypt / nca-encrypt.
+#
+# A decrypted NCA is the same size as the original: the header
+# (0x000-0xC00, AES-XTS) and every section in the NCZ section list
+# (ncz_sections: AES-CTR, BKTR subsections with their own counters)
+# stored in the clear, everything else (gaps, padding, unencrypted
+# sections) as is. By default no field changes, so encrypting gives back
+# the original byte for byte, and its SHA-256 matches its file name.
+# compat=1 when decrypting also marks those sections unencrypted (crypto
+# type 1, fs header hashes updated) so other tools (hactool, emulators)
+# read them directly, and records each section's original type (see
+# NCZ_COMPAT_TAG); encrypting always restores recorded types exactly.
+# compat=1 when encrypting also turns type-1 sections with no record
+# (decrypted by another tool) into 3 (CTR), or 4 (BKTR) when the section
+# has a BKTR subsection table - a guess, wrong for sections that were never
+# encrypted (a Program NCA's logo section), and caught by the hash check.
+# An NCA already in the wanted state is copied unchanged.
+ncz_nca_crypt() {
+    local src="$1" base="$2" size="$3" tk="$4" enc="$5" compat="$6"
+    local i fs t key secs off ssize type skey sctr pos
+    ncz_header_reset
+    ncz_header_load "$src" "$base" 0 1 2 3 4 5 || return 1
+    if [ "$NCZ_HDR_PLAIN" -ne "$enc" ]; then
+        _ncz_raw "$src" "$base" "$size"
+        return
+    fi
+    ncz_nca_basic_info
+    [ "$NCA_MAGIC_OK" -eq 1 ] || { echo "not an NCA3 header (wrong header_key, or not an NCA)" >&2; return 1; }
+    if [ "$enc" -eq 1 ]; then
+        # A tag anywhere means --compat recorded every section it changed,
+        # so untagged type-1 sections were never encrypted: no guessing.
+        local tagged=0
+        for (( i = 0; i < 4; i++ )); do
+            if [ "$(_ncz_hdr_raw $(( 0x400 + i * 0x200 + NCZ_COMPAT_TAG_OFF )) 4)" = "$NCZ_COMPAT_TAG" ]; then tagged=1; fi
+        done
+        for (( i = 0; i < 4; i++ )); do
+            fs=$(( 0x400 + i * 0x200 ))
+            [ "$(_ncz_hdr_byte $(( fs + 3 )))" -ne 0 ] && [ "$(_ncz_hdr_byte $(( fs + 4 )))" -eq 1 ] || continue
+            if [ "$(_ncz_hdr_raw $(( fs + NCZ_COMPAT_TAG_OFF )) 4)" = "$NCZ_COMPAT_TAG" ]; then   # recorded by --compat
+                t="$(_ncz_hdr_byte $(( fs + NCZ_COMPAT_TAG_OFF + 4 )))"
+                _ncz_hdr_set $(( fs + NCZ_COMPAT_TAG_OFF )) 0000000000000000
+                _ncz_set_fs_type "$i" "$t"
+            elif [ "$compat" -eq 1 ] && [ "$tagged" -eq 0 ]; then                             # not recorded: infer
+                if [ "$(_ncz_le_int "$NCZ_HDR" $(( fs + 0x128 )) 8)" -gt 0 ]; then _ncz_set_fs_type "$i" 4
+                else _ncz_set_fs_type "$i" 3; fi
+            fi
+        done
+    fi
+    key="$(ncz_nca_key "$tk")" || return 1
+    secs="$(NCZ_DATA_PLAIN="$enc" ncz_sections "$src" "$base" "$size" "$key")" || return 1
+    while read -r off ssize type skey sctr; do
+        [ -n "$off" ] || continue
+        case "$type" in 1|3) ;; *) echo "section crypto type $type isn't supported (only none, CTR and BKTR)" >&2; return 1 ;; esac
+    done <<< "$secs"
+
+    if [ "$enc" -eq 1 ]; then
+        nca_encrypt_header "$NCZ_HDR" "$KEYS" | xxd -r -p
+    else
+        if [ "$compat" -eq 1 ]; then
+            for (( i = 0; i < 4; i++ )); do
+                fs=$(( 0x400 + i * 0x200 ))
+                [ "$(_ncz_hdr_byte $(( fs + 3 )))" -ne 0 ] || continue
+                t="$(_ncz_hdr_byte $(( fs + 4 )))"
+                case "$t" in 3|4) ;; *) continue ;; esac
+                if [ "$(_ncz_hdr_raw $(( fs + NCZ_COMPAT_TAG_OFF )) 8)" = "0000000000000000" ]; then
+                    _ncz_hdr_set $(( fs + NCZ_COMPAT_TAG_OFF )) "$NCZ_COMPAT_TAG$(printf '%02x' "$t")000000"
+                fi
+                _ncz_set_fs_type "$i" 1
+            done
+        fi
+        printf '%s' "$NCZ_HDR" | xxd -r -p
+    fi
+    pos=$((0xC00))
+    while read -r off ssize type skey sctr; do
+        [ -n "$off" ] || continue
+        if [ "$off" -lt "$pos" ] || [ $(( off + ssize )) -gt "$size" ]; then echo "NCA sections overlap or run past the end" >&2; return 1; fi
+        if [ "$off" -gt "$pos" ]; then _ncz_raw "$src" $(( base + pos )) $(( off - pos )); fi
+        if [ "$type" -eq 1 ]; then _ncz_raw "$src" $(( base + off )) "$ssize"
+        else ncz_decrypt_range "$src" "$base" "$off" "$ssize" "$skey" "$sctr"; fi
+        pos=$(( off + ssize ))
+    done <<< "$secs"
+    if [ "$size" -gt "$pos" ]; then _ncz_raw "$src" $(( base + pos )) $(( size - pos )); fi
 }
 
 # ---------------------------------------------------------------- compress

@@ -73,6 +73,40 @@
 > both paths. Checked on Mario Kart 8 Deluxe: the merged NSP split back
 > into the game and the DLC, every file inside identical to its source.
 >
+> **switch-decrypt.sh / switch-encrypt.sh** (Curator additions): decrypt
+> the NCAs inside NSP/XCI files with your own keys, and encrypt them back.
+> A decrypted NCA keeps its size and name: the header (AES-XTS) and every
+> encrypted section (AES-CTR, BKTR update sections with their
+> per-subsection counters) are stored in the clear, everything else is
+> untouched, so the NSP/XCI layout stays valid (an XCI's HFS0 hashes,
+> which cover part of each NCA header, match again once encrypted; only
+> an XCI's secure partition is processed). Encrypting checks every NCA's
+> SHA-256 against its name, so a success means the original, byte for
+> byte; a mismatch fails the file. Two formats:
+> - **default (lossless):** no header field changes. Other tools may
+>   misread the sections, since the header still says they're encrypted.
+> - **`--compat`:** sections are also marked unencrypted (crypto type
+>   none, fs header hashes updated) so hactool, emulators and the like
+>   read them directly. Each changed section's original type is recorded
+>   in reserved fs-header bytes (`CURC` + type at 0x1F8, only where those
+>   bytes are zero), and switch-encrypt.sh restores it on its own, so this
+>   is lossless too for files switch-decrypt made. For compat files from
+>   other tools (no record), `switch-encrypt.sh --compat` guesses CTR, or
+>   BKTR when the section has a subsection table; the guess is wrong for
+>   sections that were never encrypted (a Program NCA's logo section),
+>   and the hash check catches it.
+>
+> NCAs whose ticket is missing are left encrypted when decrypting, and
+> make encrypting fail. NSZ/XCZ must be decompressed first. Options:
+> `-o`, `-k`, `--compat`, `-V` (decrypt: re-encrypt every NCA from the
+> output and check it), `-w`, `--pure-bash`. Same two paths as the other
+> jobs: new smtool subcommands `nca-decrypt`/`nca-encrypt` (`ncz.c`, which
+> shares its section logic with NCZ) or `ncz_nca_crypt` in `lib/ncz.sh`;
+> engine in `lib/crypt_ops.sh`. `tests/crypt_test.sh` checks both paths on
+> the synthetic files of `tests/synth_nsp.sh` (now shared with
+> `tests/ncz_roundtrip.sh`). Checked on Mario Kart 8 Deluxe (base, update,
+> DLC, merged), both formats: every file comes back byte-identical.
+>
 > **Test fixtures:** only the synthetic BKTR fixtures are in git. The ones
 > taken from real games (cnmt, NACP, Control NCA/RomFs, ticket, headers)
 > stay local and git-ignored; `tests/run.sh` skips their tests when
@@ -85,7 +119,8 @@
 > **Scan & preview**, a merge screen with live output, a **Split**
 > screen (with a dry-run preview), a **Compress** screen (NSP/XCI ⇄
 > NSZ/XCZ with level, solid/block, keep and verify options; decompressing
-> runs switch-decompress.sh) and logs saved in `tools/switch/logs/`. Preview runs `switch-merge.sh --list`, a Curator
+> runs switch-decompress.sh), a **Decrypt / encrypt** screen (format and
+> verify options) and logs saved in `tools/switch/logs/`. Preview runs `switch-merge.sh --list`, a Curator
 > addition that classifies the inputs and prints one
 > `ENTRY<TAB>type<TAB>base_id<TAB>version<TAB>source` line per title (or
 > `ERROR<TAB>source<TAB>message`) without merging. For XCIs it reads only

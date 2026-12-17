@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # curator-tool-name: Switch
-# curator-tool-desc: Nintendo Switch: merge/split base + update + DLC, compress/decompress NSZ/XCZ
+# curator-tool-desc: Nintendo Switch: merge/split, compress/decompress, decrypt/encrypt games
 #
 # Terminal UI for the Switch tool. Wraps switch-merge.sh, switch-split.sh,
-# switch-compress.sh and switch-decompress.sh. Works on its own
+# switch-compress.sh, switch-decompress.sh, switch-decrypt.sh and
+# switch-encrypt.sh. Works on its own
 # (./tui.sh from this folder - no Curator needed, so tools/switch/ can be
 # copied anywhere) or from Curator's menu (./curator switch).
 #
@@ -29,6 +30,8 @@ MERGE_SH="$SWITCH_DIR/switch-merge.sh"
 COMPRESS_SH="$SWITCH_DIR/switch-compress.sh"
 DECOMPRESS_SH="$SWITCH_DIR/switch-decompress.sh"
 SPLIT_SH="$SWITCH_DIR/switch-split.sh"
+DECRYPT_SH="$SWITCH_DIR/switch-decrypt.sh"
+ENCRYPT_SH="$SWITCH_DIR/switch-encrypt.sh"
 SMTOOL="$SWITCH_DIR/bin/smtool"
 LOG_DIR="$SWITCH_DIR/logs"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/curator"
@@ -50,6 +53,11 @@ C_VERIFY=1
 # Split screen
 SPLIT_IN=""        # empty: the merge output folder if it exists, else the input folder
 SPLIT_OUT=""       # empty: split/ inside SPLIT_IN
+# Decrypt / encrypt screen
+CRYPT_IN=""        # empty: the merge input folder
+CRYPT_OUT=""       # empty: decrypted/ or encrypted/ inside CRYPT_IN
+X_COMPAT=0
+X_VERIFY=1
 
 # The config is parsed as plain KEY=value lines (never sourced), and only
 # known keys are accepted.
@@ -70,6 +78,10 @@ load_settings() {
             C_VERIFY)   [ "$value" = 0 ] && C_VERIFY=0 || C_VERIFY=1 ;;
             SPLIT_IN)   SPLIT_IN="$value" ;;
             SPLIT_OUT)  SPLIT_OUT="$value" ;;
+            CRYPT_IN)   CRYPT_IN="$value" ;;
+            CRYPT_OUT)  CRYPT_OUT="$value" ;;
+            X_COMPAT)   [ "$value" = 1 ] && X_COMPAT=1 || X_COMPAT=0 ;;
+            X_VERIFY)   [ "$value" = 0 ] && X_VERIFY=0 || X_VERIFY=1 ;;
         esac
     done < "$CONF"
 }
@@ -81,6 +93,7 @@ save_settings() {
     printf 'COMPRESS_IN=%s\nCOMPRESS_OUT=%s\nC_LEVEL=%s\nC_BLOCK=%s\nC_KEEP=%s\nC_VERIFY=%s\n' \
         "$COMPRESS_IN" "$COMPRESS_OUT" "$C_LEVEL" "$C_BLOCK" "$C_KEEP" "$C_VERIFY" >> "$CONF"
     printf 'SPLIT_IN=%s\nSPLIT_OUT=%s\n' "$SPLIT_IN" "$SPLIT_OUT" >> "$CONF"
+    printf 'CRYPT_IN=%s\nCRYPT_OUT=%s\nX_COMPAT=%s\nX_VERIFY=%s\n' "$CRYPT_IN" "$CRYPT_OUT" "$X_COMPAT" "$X_VERIFY" >> "$CONF"
 }
 
 # Output folder actually used: the setting, or <input>/merged by default.
@@ -137,7 +150,7 @@ run_checks() {
         CHECK_ITEMS+=("keys" "[FAIL] Keys file not found: $(tui_tilde "$KEYS_FILE")")
     fi
 
-    if [ -x "$SMTOOL" ] && ! { "$SMTOOL" 2>&1 || true; } | grep -q ncz-compress; then
+    if [ -x "$SMTOOL" ] && ! { "$SMTOOL" 2>&1 || true; } | grep -q nca-decrypt; then
         CHECK_FAILS=$((CHECK_FAILS + 1))
         CHECK_ITEMS+=("smtool" "[FAIL] smtool is out of date (select to rebuild)")
     elif [ -x "$SMTOOL" ]; then
@@ -464,7 +477,7 @@ logs_screen() {
     local f
     while IFS= read -r f; do
         items+=("$(basename "$f")" "$(grep -m1 '^==> Batch summary' "$f" | sed 's/^==> //')")
-    done < <(ls -1t "$LOG_DIR"/merge-*.log "$LOG_DIR"/split-*.log "$LOG_DIR"/compress-*.log "$LOG_DIR"/decompress-*.log 2>/dev/null | head -n 30)
+    done < <(ls -1t "$LOG_DIR"/merge-*.log "$LOG_DIR"/split-*.log "$LOG_DIR"/compress-*.log "$LOG_DIR"/decompress-*.log "$LOG_DIR"/decrypt-*.log "$LOG_DIR"/encrypt-*.log 2>/dev/null | head -n 30)
     if [ "${#items[@]}" -eq 0 ]; then
         tui_msg "Logs" "No logs yet. They are saved to $(tui_tilde "$LOG_DIR") after each run."
         return
@@ -821,6 +834,166 @@ Mode: $(mode_label)" \
     done
 }
 
+# ---------------------------------------------------------------- decrypt / encrypt
+
+crypt_input() {
+    if [ -n "$CRYPT_IN" ]; then printf '%s' "$CRYPT_IN"; else printf '%s' "$INPUT_DIR"; fi
+}
+
+# crypt_output <0|1> - output folder for decrypting (0) or encrypting (1).
+crypt_output() {
+    local in
+    if [ -n "$CRYPT_OUT" ]; then printf '%s' "$CRYPT_OUT"; return; fi
+    in="$(crypt_input)"
+    [ -n "$in" ] || return 0
+    if [ "$1" -eq 1 ]; then printf '%s' "$in/encrypted"; else printf '%s' "$in/decrypted"; fi
+}
+
+describe_crypt_dir() {
+    local n
+    n="$(count_ext "$1" nsp xci)"
+    if [ "$n" -gt 0 ]; then echo "$n game file(s)"; fi
+}
+
+crypt_set_input() {
+    local d
+    d="$(tui_pick_dir "Choose the folder with files to decrypt or encrypt" "$(crypt_input)" describe_crypt_dir)" || return 1
+    CRYPT_IN="$d"
+    save_settings
+}
+
+crypt_set_output() {
+    local d
+    if [ -n "$CRYPT_OUT" ] && tui_yesno "Decrypt/encrypt output folder" "Output folder is currently:
+$(tui_tilde "$CRYPT_OUT")
+
+Reset it to the default ('decrypted' or 'encrypted' inside the folder being processed), or choose another folder?" "Reset" "Choose"; then
+        CRYPT_OUT=""
+        save_settings
+        return 0
+    fi
+    d="$(tui_pick_dir "Choose where decrypted/encrypted files go" "${CRYPT_OUT:-$(crypt_input)}")" || return 1
+    CRYPT_OUT="$d"
+    save_settings
+}
+
+crypt_screen() {
+    local choice in n fmt verify
+    while true; do
+        in="$(crypt_input)"
+        n=0; [ -n "$in" ] && [ -d "$in" ] && n="$(count_ext "$in" nsp xci)"
+        if [ "$X_COMPAT" -eq 1 ]; then fmt="Readable by other tools (--compat)"; else fmt="Lossless (default)"; fi
+        if [ "$X_VERIFY" -eq 1 ]; then verify="On (re-encrypt and check every NCA)"; else verify="Off"; fi
+        choice="$(tui_menu "Decrypt / encrypt" "Decrypts the NCAs inside NSP/XCI files with your keys, or encrypts decrypted files back to the exact original (every NCA hash-checked). Compressed files must be decompressed first.
+Mode: $(mode_label)" \
+            "input"  "Folder:   $(show_path "$in" "(not set)")" \
+            "output" "Output:   $(show_path "$CRYPT_OUT" "decrypted/ or encrypted/ inside the folder")" \
+            "format" "Format:   $fmt" \
+            "verify" "Verify:   $verify" \
+            "run_d"  ">> Decrypt $n file(s) (.nsp/.xci)" \
+            "run_e"  ">> Encrypt $n file(s) (.nsp/.xci)")" || return
+        case "$choice" in
+            input)  crypt_set_input ;;
+            output) crypt_set_output ;;
+            format)
+                if [ "$X_COMPAT" -eq 0 ]; then
+                    tui_yesno "Format" "Lossless (default): headers and sections are decrypted, nothing else changes. Other tools may misread the files, since the headers still say the sections are encrypted.
+
+Readable by other tools (--compat): sections are also marked unencrypted so tools like hactool and emulators read them directly. The original settings are recorded inside each file, so encrypting still restores the exact original.
+
+Use the readable format?" "Readable" "Lossless" && X_COMPAT=1
+                else
+                    X_COMPAT=0
+                fi
+                save_settings ;;
+            verify) X_VERIFY=$(( 1 - X_VERIFY )); save_settings ;;
+            run_d)  crypt_confirm 0 ;;
+            run_e)  crypt_confirm 1 ;;
+        esac
+    done
+}
+
+# crypt_confirm <0|1> - checks, a confirmation, then run_crypt.
+crypt_confirm() {
+    local enc="$1" in out n verb free parent lines="" i
+    in="$(crypt_input)"
+    if [ -z "$in" ] || [ ! -d "$in" ]; then
+        crypt_set_input || return
+        in="$(crypt_input)"
+    fi
+    run_checks
+    if [ "$CHECK_FAILS" -gt 0 ]; then
+        for (( i = 1; i < ${#CHECK_ITEMS[@]}; i += 2 )); do
+            [[ "${CHECK_ITEMS[i]}" == "[FAIL]"* ]] && lines+="${CHECK_ITEMS[i]}"$'\n'
+        done
+        tui_msg "Not ready" "Fix these first (Switch > Setup checks):
+
+$lines"
+        return
+    fi
+    n="$(count_ext "$in" nsp xci)"
+    if [ "$enc" -eq 1 ]; then verb="Encrypt"; else verb="Decrypt"; fi
+    if [ "$n" -eq 0 ]; then
+        tui_msg "Nothing to do" "No .nsp or .xci files in:
+$(tui_tilde "$in")
+
+Only files directly in this folder are used (not subfolders)."
+        return
+    fi
+    out="$(crypt_output "$enc")"
+    parent="$out"; while [ ! -d "$parent" ]; do parent="$(dirname "$parent")"; done
+    free="$(df -h --output=avail "$parent" 2>/dev/null | tail -n1 | tr -d ' ')"
+    tui_yesno "$verb" "$verb $n file(s)?
+
+Input:   $(tui_tilde "$in")
+Output:  $(tui_tilde "$out") (${free:-?} free)
+Mode:    $(mode_label)
+Format:  $([ "$X_COMPAT" -eq 1 ] && echo "readable by other tools (--compat)" || echo "lossless")
+
+Outputs are the same size as the inputs. Files already in the wanted state are copied unchanged; existing output files are skipped." "$verb" "Cancel" || return
+    run_crypt "$enc" "$in" "$out"
+}
+
+# run_crypt <0|1> <in> <out> - runs switch-decrypt.sh / switch-encrypt.sh in
+# the plain terminal with a live log, saves the log, then shows the summary.
+run_crypt() {
+    local enc="$1" in="$2" out="$3" log rc summary name script
+    local -a args=(-o "$out" -k "$KEYS_FILE")
+    [ "$PURE" -eq 1 ] && args+=(--pure-bash)
+    [ "$X_COMPAT" -eq 1 ] && args+=(--compat)
+    if [ "$enc" -eq 1 ]; then
+        script="$ENCRYPT_SH"; name=encrypt
+    else
+        script="$DECRYPT_SH"; name=decrypt
+        [ "$X_VERIFY" -eq 1 ] && args+=(-V)
+    fi
+    mkdir -p "$LOG_DIR"
+    log="$LOG_DIR/$name-$(date +%Y%m%d-%H%M%S).log"
+
+    clear
+    echo "$TUI_BACKTITLE > ${name^}"
+    echo "Input:  $in"
+    echo "Output: $out"
+    echo "Log:    $log"
+    echo "Press Ctrl+C to stop."
+    echo
+
+    trap 'echo; echo "==> Interrupted by user"' INT
+    "$script" "${args[@]}" "$in" 2>&1 | tee "$log"
+    rc=${PIPESTATUS[0]}
+    trap - INT
+
+    tui_pause "Finished (exit status $rc). Press Enter for the summary..."
+    summary="$(sed -n '/^==> Batch summary/,$p' "$log")"
+    [ -n "$summary" ] || summary="The run stopped before finishing (exit status $rc).
+Check the log for errors."
+    if tui_yesno "${name^} result" "$summary
+
+Log: $(tui_tilde "$log")" "View log" "Close"; then
+        tui_textfile "$(basename "$log")" "$log"
+    fi
+}
+
 # ---------------------------------------------------------------- main menu
 
 main() {
@@ -833,7 +1006,7 @@ main() {
         else setup_desc="$CHECK_FAILS problem(s) to fix"; fi
         if [ -n "$INPUT_DIR" ]; then input_desc="Input: $(tui_tilde "$INPUT_DIR")"
         else input_desc="No input folder chosen yet"; fi
-        choice="$(TUI_CANCEL_LABEL="$quit_label" tui_menu "Switch" "Merge Nintendo Switch base games, updates and DLC into one installable NSP per game (or split them apart), and compress games to NSZ/XCZ (or decompress them).
+        choice="$(TUI_CANCEL_LABEL="$quit_label" tui_menu "Switch" "Merge Nintendo Switch base games, updates and DLC into one installable NSP per game (or split them apart), compress games to NSZ/XCZ (or decompress them), and decrypt them (or encrypt them back).
 $input_desc" \
             "Setup"    "Setup checks: $setup_desc" \
             "Settings" "Input/output folders, keys file, mode" \
@@ -841,6 +1014,7 @@ $input_desc" \
             "Merge"    "Merge everything in the input folder" \
             "Split"    "Split files holding several titles into one NSP per title" \
             "Compress" "Compress NSP/XCI to NSZ/XCZ, or decompress back" \
+            "Decrypt"  "Decrypt NSP/XCI with your keys, or encrypt back" \
             "Logs"     "View previous logs")" || break
         case "$choice" in
             Setup)    setup_screen ;;
@@ -849,6 +1023,7 @@ $input_desc" \
             Merge)    merge_screen ;;
             Split)    split_screen ;;
             Compress) compress_screen ;;
+            Decrypt)  crypt_screen ;;
             Logs)     logs_screen ;;
         esac
     done

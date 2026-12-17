@@ -8,6 +8,10 @@
  *   ncz-compress  <container> <offset> <nca_size> <sections_file>
  *                 --level <1-22> [--long] [--threads <n>] [--block <exp>]   (NCZ -> stdout)
  *   ncz-decompress <container> <offset> <ncz_size>                         (NCA -> stdout)
+ *   nca-decrypt   <container> <offset> <nca_size> --keys <keys> [--titlekey <hex32>] [--compat]
+ *   nca-encrypt   <container> <offset> <nca_size> --keys <keys> [--titlekey <hex32>] [--compat]
+ *                 (for switch-decrypt.sh / switch-encrypt.sh; NCA -> stdout,
+ *                 see lib/ncz.sh ncz_nca_crypt for the format)
  *
  * The NCZ format and every rule below (section list, BKTR split, gap
  * handling, block layout) is documented in lib/ncz.sh's header comment;
@@ -19,6 +23,7 @@
 #include "nca_common.h"
 
 #include <openssl/evp.h>
+#include <openssl/sha.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -125,6 +130,8 @@ static void sl_push(section_list_t *l, uint64_t off, uint64_t size, int type, co
     memcpy(s->key, key, 16); memcpy(s->ctr, ctr, 16);
 }
 
+static int load_header(const char *path, uint64_t base, const char *keys, unsigned char h[NCA_HEADER_SIZE], int *plain);
+
 static int keys_from_args(int argc, char **argv, const char **keys, const char **titlekey) {
     for (int i = 0; i < argc; i++) {
         if (!strcmp(argv[i], "--keys") && i + 1 < argc) *keys = argv[++i];
@@ -141,7 +148,13 @@ int cmd_ncz_nca_info(int argc, char **argv) {
         return 1;
     }
     unsigned char h[NCA_HEADER_SIZE];
-    if (nca_decrypt_header_at(argv[0], off, keys, h)) return 1;
+    int plain;
+    if (load_header(argv[0], off, keys, h, &plain)) {
+        /* not an NCA3 we can read: report it rather than fail */
+        if (nca_decrypt_header_at(argv[0], off, keys, h)) return 1;
+        plain = 0;
+    }
+    print_kv_u64("NCA_PLAIN", (uint64_t)plain);
     print_kv_u64("NCA_MAGIC_OK", memcmp(h + 0x200, "NCA3", 4) == 0);
     print_kv_u64("NCA_CONTENT_TYPE", h[0x205]);
     print_kv_u64("NCA_MKEY_REV", (uint64_t)nca_crypto_type(h));
@@ -153,14 +166,17 @@ int cmd_ncz_nca_info(int argc, char **argv) {
 /* Appends the NCZ sections of one BKTR fs section: one per subsection
  * entry (counter bytes 4-7 = entry ctr, big-endian), then the tail. */
 static int bktr_sections(int fd, uint64_t base, const unsigned char *fs, uint64_t sec_off, uint64_t sec_size,
-                         const unsigned char key[16], const unsigned char base_ctr[16], section_list_t *out) {
+                         const unsigned char key[16], const unsigned char base_ctr[16], int data_plain,
+                         section_list_t *out) {
     uint64_t tbl_off = le64(fs + 0x120), tbl_size = le64(fs + 0x128);
     if (tbl_size < 0x4000 || tbl_size > (1ULL << 32)) { fprintf(stderr, "implausible BKTR subsection table size %llu\n", (unsigned long long)tbl_size); return 1; }
     unsigned char *t = malloc(tbl_size);
     if (!t || pread_full(fd, t, tbl_size, base + sec_off + tbl_off)) { free(t); fprintf(stderr, "could not read BKTR subsection table\n"); return 1; }
-    ctr_t c;
-    if (ctr_init(&c, key, base_ctr, sec_off + tbl_off) || ctr_apply(&c, t, tbl_size)) { free(t); return 1; }
-    ctr_free(&c);
+    if (!data_plain) {   /* a decrypted NCA already holds the table in the clear */
+        ctr_t c;
+        if (ctr_init(&c, key, base_ctr, sec_off + tbl_off) || ctr_apply(&c, t, tbl_size)) { free(t); return 1; }
+        ctr_free(&c);
+    }
 
     uint32_t nb = le32(t + 4);
     uint64_t *offs = NULL; uint32_t *ctrs = NULL; size_t n = 0, cap = 0;
@@ -193,6 +209,61 @@ static int bktr_sections(int fd, uint64_t base, const unsigned char *fs, uint64_
     return 0;
 }
 
+/* content_key - the NCA's AES-CTR key from its (plaintext) header: the
+ * ticket's titlekey when it has a rights ID, else key area slot 2. */
+static int content_key(const unsigned char *h, const char *keys, const char *titlekey_hex, unsigned char key[16]) {
+    static const unsigned char zero16[16];
+    if (memcmp(h + 0x230, zero16, 16) != 0) {
+        unsigned char tk[16];
+        if (!titlekey_hex || parse_hex16(titlekey_hex, tk)) {
+            char *rid = hex_encode(h + 0x230, 16);
+            fprintf(stderr, "missing title key for rights ID %s (no matching ticket in this file)\n", rid);
+            free(rid);
+            return 1;
+        }
+        return nca_content_key_titlekey(tk, nca_crypto_type(h), keys, key);
+    }
+    return nca_content_key_standard(h, keys, key);
+}
+
+/* compute_sections - the NCZ section list (fs sections with hash type != 0,
+ * sorted by offset, BKTR ones split per subsection) from a plaintext
+ * header. data_plain: the section data in the file is already decrypted
+ * (a decrypted NCA), so the BKTR subsection table is read as is. */
+static int compute_sections(int fd, uint64_t base, uint64_t nca_size, const unsigned char *h,
+                            const unsigned char key[16], int data_plain, section_list_t *out, int *packed) {
+    int idx[4], n = 0;
+    uint64_t offs[4];
+    for (int i = 0; i < 4; i++) {
+        if (h[0x400 + i * 0x200 + 3] == 0) continue;
+        uint64_t o = (uint64_t)le32(h + 0x240 + i * 0x10) * 0x200;
+        int k = n++;
+        while (k > 0 && offs[k - 1] > o) { offs[k] = offs[k - 1]; idx[k] = idx[k - 1]; k--; }
+        offs[k] = o; idx[k] = i;
+    }
+    *packed = n > 0;
+    uint64_t next = 0;
+    for (int k = 0; k < n; k++) {
+        int i = idx[k];
+        const unsigned char *fs = h + 0x400 + i * 0x200;
+        uint64_t start = le32(h + 0x240 + i * 0x10), end = le32(h + 0x240 + i * 0x10 + 4);
+        uint64_t off = start * 0x200, size = (end - start) * 0x200;
+        if (k > 0 && off != next) *packed = 0;
+        next = off + size;
+        int ctype = fs[4];
+        unsigned char base_ctr[16];
+        for (int b = 0; b < 8; b++) base_ctr[b] = fs[0x140 + 7 - b];
+        memset(base_ctr + 8, 0, 8);
+        if (ctype == 4 && le64(fs + 0x128) > 0) {
+            if (bktr_sections(fd, base, fs, off, size, key, base_ctr, data_plain, out)) return 1;
+        } else {
+            sl_push(out, off, size, ctype == 4 ? 3 : ctype, key, base_ctr);
+        }
+    }
+    if (next != nca_size) *packed = 0;
+    return 0;
+}
+
 int cmd_ncz_sections(int argc, char **argv) {
     const char *keys = NULL, *titlekey_hex = NULL;
     uint64_t base, nca_size;
@@ -203,54 +274,13 @@ int cmd_ncz_sections(int argc, char **argv) {
     }
     unsigned char h[NCA_HEADER_SIZE], key[16];
     if (nca_decrypt_header_at(argv[0], base, keys, h)) return 1;
-    static const unsigned char zero16[16];
-    if (memcmp(h + 0x230, zero16, 16) != 0) {
-        unsigned char tk[16];
-        if (!titlekey_hex || parse_hex16(titlekey_hex, tk)) {
-            char *rid = hex_encode(h + 0x230, 16);
-            fprintf(stderr, "missing title key for rights ID %s (no matching ticket in this file)\n", rid);
-            free(rid);
-            return 1;
-        }
-        if (nca_content_key_titlekey(tk, nca_crypto_type(h), keys, key)) return 1;
-    } else if (nca_content_key_standard(h, keys, key)) {
-        return 1;
-    }
-
-    /* fs sections present (hash type != 0), sorted by offset */
-    int idx[4], n = 0;
-    uint64_t offs[4];
-    for (int i = 0; i < 4; i++) {
-        if (h[0x400 + i * 0x200 + 3] == 0) continue;
-        uint64_t o = (uint64_t)le32(h + 0x240 + i * 0x10) * 0x200;
-        int k = n++;
-        while (k > 0 && offs[k - 1] > o) { offs[k] = offs[k - 1]; idx[k] = idx[k - 1]; k--; }
-        offs[k] = o; idx[k] = i;
-    }
+    if (content_key(h, keys, titlekey_hex, key)) return 1;
     int fd = open_container(argv[0]);
     if (fd < 0) return 1;
     section_list_t out = {0};
-    int packed = n > 0;
-    uint64_t next = 0;
-    for (int k = 0; k < n; k++) {
-        int i = idx[k];
-        const unsigned char *fs = h + 0x400 + i * 0x200;
-        uint64_t start = le32(h + 0x240 + i * 0x10), end = le32(h + 0x240 + i * 0x10 + 4);
-        uint64_t off = start * 0x200, size = (end - start) * 0x200;
-        if (k > 0 && off != next) packed = 0;
-        next = off + size;
-        int ctype = fs[4];
-        unsigned char base_ctr[16];
-        for (int b = 0; b < 8; b++) base_ctr[b] = fs[0x140 + 7 - b];
-        memset(base_ctr + 8, 0, 8);
-        if (ctype == 4 && le64(fs + 0x128) > 0) {
-            if (bktr_sections(fd, base, fs, off, size, key, base_ctr, &out)) { close(fd); return 1; }
-        } else {
-            sl_push(&out, off, size, ctype == 4 ? 3 : ctype, key, base_ctr);
-        }
-    }
+    int packed;
+    if (compute_sections(fd, base, nca_size, h, key, 0, &out, &packed)) { close(fd); free(out.v); return 1; }
     close(fd);
-    if (next != nca_size) packed = 0;
     printf("PACKED=%d\n", packed);
     for (size_t j = 0; j < out.n; j++) {
         char *kh = hex_encode(out.v[j].key, 16), *ch = hex_encode(out.v[j].ctr, 16);
@@ -649,3 +679,156 @@ done:
     close(fd);
     return rc;
 }
+
+/* ---------------------------------------------------------------- decrypt / encrypt */
+
+/* load_header - the NCA header at base, and whether it was stored in the
+ * clear (a decrypted NCA: "NCA3" readable without decrypting). */
+static int load_header(const char *path, uint64_t base, const char *keys, unsigned char h[NCA_HEADER_SIZE], int *plain) {
+    int fd = open_container(path);
+    if (fd < 0) return 1;
+    int r = pread_full(fd, h, NCA_HEADER_SIZE, base);
+    close(fd);
+    if (r) { fprintf(stderr, "could not read the NCA header at %llu\n", (unsigned long long)base); return 1; }
+    if (memcmp(h + 0x200, "NCA3", 4) == 0) { *plain = 1; return 0; }
+    *plain = 0;
+    if (nca_decrypt_header_at(path, base, keys, h)) return 1;
+    if (memcmp(h + 0x200, "NCA3", 4) != 0) { fprintf(stderr, "not an NCA3 header (wrong header_key, or not an NCA)\n"); return 1; }
+    return 0;
+}
+
+/* --compat records each section's original crypto type in reserved bytes
+ * of its fs header (0x1D0-0x200 is reserved in every NCA3 version; the tag
+ * is written only when those bytes are zero) so encrypting restores it
+ * exactly: "CURC" at 0x1F8, the type at 0x1FC. */
+#define COMPAT_TAG_OFF 0x1F8
+static const unsigned char compat_tag[4] = { 'C', 'U', 'R', 'C' };
+
+/* set_fs_type - sets fs section i's crypto type and its fs header hash. */
+static void set_fs_type(unsigned char *h, int i, int type) {
+    unsigned char *fs = h + 0x400 + i * 0x200;
+    fs[4] = (unsigned char)type;
+    SHA256(fs, 0x200, h + 0x280 + i * 0x20);
+}
+
+static int copy_range(int fd, uint64_t off, uint64_t len, FILE *out, unsigned char *buf) {
+    while (len) {
+        size_t n = len > CHUNK * 4 ? CHUNK * 4 : (size_t)len;
+        if (pread_full(fd, buf, n, off) || write_full(out, buf, n)) return 1;
+        off += n; len -= n;
+    }
+    return 0;
+}
+
+/* nca_crypt - decrypt (encrypt=0) or encrypt (encrypt=1) one NCA to stdout.
+ * Decrypted NCA: header (0x000-0xC00) in the clear, every section listed
+ * by compute_sections in the clear, everything else as is. With compat,
+ * decrypting also marks those sections unencrypted (crypto type 1, fs
+ * header hashes updated) so other tools read them directly, and records
+ * each section's original type (see compat_tag); encrypting restores
+ * recorded types exactly. With compat, encrypting also turns type-1
+ * sections with no record (decrypted by another tool) into 3 (CTR), or 4
+ * (BKTR) when the section has a BKTR subsection table - a guess. An NCA
+ * already in the wanted state is copied unchanged. */
+static int nca_crypt(int argc, char **argv, int encrypt) {
+    const char *keys = NULL, *titlekey_hex = NULL;
+    const char *name = encrypt ? "nca-encrypt" : "nca-decrypt";
+    uint64_t base, nca_size;
+    int compat = 0;
+    for (int i = 3; i < argc; i++) if (!strcmp(argv[i], "--compat")) compat = 1;
+    if (argc < 3 || parse_u64(argv[1], &base) || parse_u64(argv[2], &nca_size) ||
+        keys_from_args(argc - 3, argv + 3, &keys, &titlekey_hex) || nca_size < NCA_HEADER_SIZE) {
+        fprintf(stderr, "usage: %s <container> <offset> <nca_size> --keys <keys_file> [--titlekey <hex32>] [--compat]\n", name);
+        return 1;
+    }
+    unsigned char h[NCA_HEADER_SIZE], key[16];
+    int plain;
+    if (load_header(argv[0], base, keys, h, &plain)) return 1;
+    int fd = open_container(argv[0]);
+    if (fd < 0) return 1;
+    unsigned char *buf = malloc(CHUNK * 4);
+    if (!buf) { close(fd); return 1; }
+    int rc = 1;
+    section_list_t secs = {0};
+
+    if (plain != encrypt) {               /* already decrypted / encrypted */
+        rc = copy_range(fd, base, nca_size, stdout, buf);
+        goto done;
+    }
+    if (encrypt) {
+        /* A tag anywhere means --compat recorded every section it changed,
+         * so untagged type-1 sections were never encrypted: no guessing. */
+        int tagged = 0;
+        for (int i = 0; i < 4; i++)
+            if (memcmp(h + 0x400 + i * 0x200 + COMPAT_TAG_OFF, compat_tag, 4) == 0) tagged = 1;
+        for (int i = 0; i < 4; i++) {
+            unsigned char *fs = h + 0x400 + i * 0x200;
+            if (fs[3] == 0 || fs[4] != 1) continue;
+            if (memcmp(fs + COMPAT_TAG_OFF, compat_tag, 4) == 0) {     /* recorded by --compat */
+                int t = fs[COMPAT_TAG_OFF + 4];
+                memset(fs + COMPAT_TAG_OFF, 0, 8);
+                set_fs_type(h, i, t);
+            } else if (compat && !tagged) {                              /* not recorded: infer */
+                set_fs_type(h, i, le64(fs + 0x128) > 0 ? 4 : 3);
+            }
+        }
+    }
+    int packed;
+    if (content_key(h, keys, titlekey_hex, key) ||
+        compute_sections(fd, base, nca_size, h, key, encrypt, &secs, &packed)) goto done;
+    for (size_t j = 0; j < secs.n; j++) {
+        if (secs.v[j].type != 1 && secs.v[j].type != 3) {
+            fprintf(stderr, "section crypto type %d isn't supported (only none, CTR and BKTR)\n", secs.v[j].type);
+            goto done;
+        }
+    }
+
+    unsigned char out_hdr[NCA_HEADER_SIZE];
+    if (encrypt) {
+        if (nca_encrypt_header(h, keys, out_hdr)) goto done;
+    } else {
+        memcpy(out_hdr, h, NCA_HEADER_SIZE);
+        if (compat) {
+            for (int i = 0; i < 4; i++) {
+                unsigned char *fs = out_hdr + 0x400 + i * 0x200;
+                if (fs[3] == 0 || (fs[4] != 3 && fs[4] != 4)) continue;
+                static const unsigned char zero8[8];
+                if (memcmp(fs + COMPAT_TAG_OFF, zero8, 8) == 0) {
+                    memcpy(fs + COMPAT_TAG_OFF, compat_tag, 4);
+                    fs[COMPAT_TAG_OFF + 4] = fs[4];
+                }
+                set_fs_type(out_hdr, i, 1);
+            }
+        }
+    }
+    if (write_full(stdout, out_hdr, NCA_HEADER_SIZE)) goto done;
+
+    uint64_t pos = NCA_HEADER_SIZE;
+    for (size_t j = 0; j < secs.n; j++) {
+        ncz_section_t *s = &secs.v[j];
+        if (s->off < pos || s->off + s->size > nca_size) { fprintf(stderr, "NCA sections overlap or run past the end\n"); goto done; }
+        if (copy_range(fd, base + pos, s->off - pos, stdout, buf)) goto done;
+        if (s->type == 1) {
+            if (copy_range(fd, base + s->off, s->size, stdout, buf)) goto done;
+        } else {
+            ctr_t c;
+            if (ctr_init(&c, s->key, s->ctr, s->off)) goto done;
+            uint64_t o = s->off, left = s->size;
+            while (left) {
+                size_t n = left > CHUNK * 4 ? CHUNK * 4 : (size_t)left;
+                if (pread_full(fd, buf, n, base + o) || ctr_apply(&c, buf, n) || write_full(stdout, buf, n)) { ctr_free(&c); goto done; }
+                o += n; left -= n;
+            }
+            ctr_free(&c);
+        }
+        pos = s->off + s->size;
+    }
+    if (copy_range(fd, base + pos, nca_size - pos, stdout, buf)) goto done;
+    rc = fflush(stdout) ? 1 : 0;
+done:
+    free(secs.v); free(buf); close(fd);
+    return rc;
+}
+
+int cmd_nca_decrypt(int argc, char **argv) { return nca_crypt(argc, argv, 0); }
+int cmd_nca_encrypt(int argc, char **argv) { return nca_crypt(argc, argv, 1); }
