@@ -1,0 +1,109 @@
+# ES-DE system -> the DAT that lists its games, tab-separated:
+#   SYSTEM  ES-DE's name for it (es_systems.xml <name>)
+#   SOURCE  no-intro (cartridges, downloads) or redump (discs)
+#   DAT     No-Intro: the DAT's name (libretro-database's file, without .dat);
+#           Redump: its code on redump.org (redump.org/datfile/<code>/)
+nes	no-intro	Nintendo - Nintendo Entertainment System
+famicom	no-intro	Nintendo - Nintendo Entertainment System
+fds	no-intro	Nintendo - Family Computer Disk System
+snes	no-intro	Nintendo - Super Nintendo Entertainment System
+snesna	no-intro	Nintendo - Super Nintendo Entertainment System
+sfc	no-intro	Nintendo - Super Nintendo Entertainment System
+satellaview	no-intro	Nintendo - Satellaview
+sufami	no-intro	Nintendo - Sufami Turbo
+n64	no-intro	Nintendo - Nintendo 64
+n64dd	no-intro	Nintendo - Nintendo 64DD
+gb	no-intro	Nintendo - Game Boy
+gbc	no-intro	Nintendo - Game Boy Color
+gba	no-intro	Nintendo - Game Boy Advance
+nds	no-intro	Nintendo - Nintendo DS
+n3ds	no-intro	Nintendo - Nintendo 3DS
+virtualboy	no-intro	Nintendo - Virtual Boy
+pokemini	no-intro	Nintendo - Pokemon Mini
+gc	redump	gc
+wii	redump	wii
+mastersystem	no-intro	Sega - Master System - Mark III
+mark3	no-intro	Sega - Master System - Mark III
+megadrive	no-intro	Sega - Mega Drive - Genesis
+megadrivejp	no-intro	Sega - Mega Drive - Genesis
+genesis	no-intro	Sega - Mega Drive - Genesis
+sega32x	no-intro	Sega - 32X
+sega32xjp	no-intro	Sega - 32X
+sega32xna	no-intro	Sega - 32X
+gamegear	no-intro	Sega - Game Gear
+sg-1000	no-intro	Sega - SG-1000
+segacd	redump	mcd
+megacd	redump	mcd
+megacdjp	redump	mcd
+saturn	redump	ss
+saturnjp	redump	ss
+dreamcast	redump	dc
+naomi	redump	naomi
+naomi2	redump	naomi2
+naomigd	redump	naomi
+triforce	redump	trf
+atari2600	no-intro	Atari - 2600
+atari5200	no-intro	Atari - 5200
+atari7800	no-intro	Atari - 7800
+atari800	no-intro	Atari - 8-bit Family
+atarixe	no-intro	Atari - 8-bit Family
+atarist	no-intro	Atari - ST
+atarijaguar	no-intro	Atari - Jaguar
+atarilynx	no-intro	Atari - Lynx
+atarijaguarcd	redump	ajcd
+pcengine	no-intro	NEC - PC Engine - TurboGrafx 16
+tg16	no-intro	NEC - PC Engine - TurboGrafx 16
+supergrafx	no-intro	NEC - PC Engine SuperGrafx
+pcenginecd	redump	pce
+tg-cd	redump	pce
+pcfx	redump	pc-fx
+pc88	redump	pc-88
+pc98	redump	pc-98
+ngp	no-intro	SNK - Neo Geo Pocket
+ngpc	no-intro	SNK - Neo Geo Pocket Color
+neogeocd	redump	ngcd
+neogeocdjp	redump	ngcd
+wonderswan	no-intro	Bandai - WonderSwan
+wonderswancolor	no-intro	Bandai - WonderSwan Color
+psx	redump	psx
+ps2	redump	ps2
+ps3	redump	ps3
+psp	redump	psp
+psvita	no-intro	Sony - PlayStation Vita
+xbox	redump	xbox
+xbox360	redump	xbox360
+3do	redump	3do
+cdimono1	redump	cdi
+amigacd32	redump	cd32
+cdtv	redump	cdtv
+amiga	no-intro	Commodore - Amiga
+c64	no-intro	Commodore - 64
+vic20	no-intro	Commodore - VIC-20
+plus4	no-intro	Commodore - Plus-4
+colecovision	no-intro	Coleco - ColecoVision
+intellivision	no-intro	Mattel - Intellivision
+vectrex	no-intro	GCE - Vectrex
+odyssey2	no-intro	Magnavox - Odyssey2
+videopac	no-intro	Magnavox - Odyssey2
+channelf	no-intro	Fairchild - Channel F
+arcadia	no-intro	Emerson - Arcadia 2001
+scv	no-intro	Epoch - Super Cassette Vision
+supervision	no-intro	Watara - Supervision
+gamecom	no-intro	Tiger - Game.com
+gmaster	no-intro	Hartung - Game Master
+pv1000	no-intro	Casio - PV-1000
+supracan	no-intro	Funtech - Super Acan
+crvision	no-intro	VTech - CreatiVision
+vsmile	no-intro	VTech - V.Smile
+arduboy	no-intro	Arduboy Inc - Arduboy
+msx	no-intro	Microsoft - MSX
+msx1	no-intro	Microsoft - MSX
+msx2	no-intro	Microsoft - MSX2
+x68000	no-intro	Sharp - X68000
+x1	no-intro	Sharp - X1
+fmtowns	redump	fmt
+macintosh	redump	mac
+archimedes	redump	arch
+j2me	no-intro	Mobile - J2ME
+palm	no-intro	Mobile - Palm OS
+symbian	no-intro	Mobile - Symbian
