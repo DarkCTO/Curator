@@ -7,8 +7,9 @@
 > build them from source (see "Requirements" in README.md); the hactool
 > patch is still in `bin/patches/`.
 >
-> **switch-compress.sh** (Curator addition): compresses NSP→NSZ, or
-> decompresses NSZ→NSP with `-D`, one output per input. It's inspired by
+> **switch-compress.sh** (Curator addition): compresses NSP→NSZ and
+> XCI→XCZ, or decompresses NSZ→NSP and XCZ→XCI with `-D`, one output per
+> input. It's inspired by
 > [nsz](https://github.com/nicoboss/nsz) the way switch-merge is inspired by
 > NSC_Builder: nsz's NSZ/NCZ format and behaviour are reimplemented from
 > scratch, and nsz itself is never used or needed. The NSZs it writes are
@@ -25,10 +26,27 @@
 > block mode with `-s` block-size exponent (default 20), `-L` long mode,
 > `-K` keep delta fragments (dropped by default, as nsz does), `-V` verify,
 > `-w` overwrite, `-t` threads (default: all cores), `-o` output dir, `-k`
-> keys. XCI/XCZ isn't supported yet; switch-merge can turn an XCI into an
-> NSP first. `tests/ncz_roundtrip.sh` builds a synthetic encrypted NSP at
-> runtime (needs your keys) and checks both paths end to end, including
-> that they produce identical files and can each decompress the other's.
+> keys.
+>
+> **XCI ⇄ XCZ:** an XCZ is nsz's layout: the card header, then the root
+> HFS0 with 0x8000 bytes held for its header, then each partition as an
+> HFS0 with 0x8000 bytes held for its header, padded to 0x200, hashes
+> left zero. The NCAs of the secure partition (the game) are compressed;
+> the other partitions (update = system firmware, normal, logo) are
+> emptied unless `-K`, as nsz does. Unlike nsz, the certificate area
+> before the root HFS0 is kept, so nothing is lost. `-D` rebuilds a
+> gamecard layout (headers padded to 0x200, files back to back, every
+> HFS0 hash filled in) and checks the rebuilt root header against the
+> SHA-256 the card header holds: a match means the same layout as the
+> original card. It can't match once partitions were dropped, and the
+> script says so; every NCA is still hash-checked. The container code
+> (PFS0 and HFS0) is shared bash in `lib/ncz.sh`; only the per-NCA work
+> goes through smtool or pure bash.
+>
+> `tests/ncz_roundtrip.sh` builds a synthetic encrypted NSP, and an XCI
+> holding the same files (`tests/xci_builder.sh`), at runtime (needs your
+> keys), and checks both paths end to end, including that they produce
+> identical files and can each decompress the other's.
 > switch-merge.sh also accepts `--pure-bash` as an alias for `--pure`.
 >
 > **Test fixtures:** only the synthetic BKTR fixtures are in git. The ones
@@ -40,8 +58,9 @@
 > this folder can be copied anywhere without the rest of Curator; inside
 > Curator it's also under `./curator` > Tools > Switch. It offers
 > setup checks (keys, smtool, with a build button), saved settings,
-> **Scan & preview** and a merge screen with live output, logs saved in
-> `tools/switch/logs/`. Preview runs `switch-merge.sh --list`, a Curator
+> **Scan & preview**, a merge screen with live output, a **Compress**
+> screen (NSP/XCI ⇄ NSZ/XCZ with level, solid/block, keep and verify
+> options) and logs saved in `tools/switch/logs/`. Preview runs `switch-merge.sh --list`, a Curator
 > addition that classifies the inputs and prints one
 > `ENTRY<TAB>type<TAB>base_id<TAB>version<TAB>source` line per title (or
 > `ERROR<TAB>source<TAB>message`) without merging. For XCIs it reads only

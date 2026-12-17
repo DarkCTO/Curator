@@ -455,25 +455,37 @@ ncz_load_tickets() {
     return 0
 }
 
-# ---------------------------------------------------------------- PFS0 containers
+# ---------------------------------------------------------------- containers
+# NSP/NSZ files are one PFS0; XCI/XCZ files hold a root HFS0 whose entries
+# are HFS0 partitions (update, normal, secure, ...). Both formats are a
+# header, an entry table, a string table and the file data, and differ
+# only in the entry size (0x18 vs 0x40: HFS0 adds a hashed-region size
+# and a SHA-256 of that region), so one reader and one writer cover both.
 
-# ncz_pfs0_open <container> - reads a PFS0 (NSP/NSZ) header. Sets
-# NCZ_ENTRIES (array of "name off size", off relative to the data region),
-# NCZ_DATA_OFF (start of the data region), NCZ_STRTAB (string table size)
-# and NCZ_FIRST_FILE (absolute offset of the first file in table order).
-ncz_pfs0_open() {
-    local src="$1" hdr count i e k off size noff names_hex name
-    hdr="$(_ncz_read_hex "$src" 0 16)"
-    [ "${hdr:0:8}" = "50465330" ] || { echo "not a PFS0 container (NSP/NSZ): $src" >&2; return 1; }
+# ncz_cont_open <file> [<base>] - reads the PFS0 or HFS0 header at <base>
+# (default 0). Sets NCZ_KIND (pfs0/hfs0), NCZ_ENTRIES (array of
+# "name off size", off relative to the data region), NCZ_DATA_OFF (absolute
+# start of the data region), NCZ_HDR_LEN (header length), NCZ_STRTAB
+# (string table size) and NCZ_FIRST_FILE (absolute offset of the first
+# file in table order).
+ncz_cont_open() {
+    local src="$1" base="${2:-0}" hdr count esz i e k off size noff names_hex name
+    hdr="$(_ncz_read_hex "$src" "$base" 16)"
+    case "${hdr:0:8}" in
+        50465330) NCZ_KIND=pfs0; esz=$((0x18)) ;;   # "PFS0"
+        48465330) NCZ_KIND=hfs0; esz=$((0x40)) ;;   # "HFS0"
+        *) echo "no PFS0/HFS0 container at offset $base of $src" >&2; return 1 ;;
+    esac
     count="$(_ncz_le_int "$hdr" 4 4)"
     NCZ_STRTAB="$(_ncz_le_int "$hdr" 8 4)"
-    NCZ_DATA_OFF=$(( 0x10 + count * 0x18 + NCZ_STRTAB ))
+    NCZ_HDR_LEN=$(( 0x10 + count * esz + NCZ_STRTAB ))
+    NCZ_DATA_OFF=$(( base + NCZ_HDR_LEN ))
     local tables
-    tables="$(_ncz_read_hex "$src" 16 $(( count * 0x18 + NCZ_STRTAB )))"
-    names_hex="${tables:$(( count * 0x18 * 2 ))}"
+    tables="$(_ncz_read_hex "$src" $(( base + 16 )) $(( count * esz + NCZ_STRTAB )))"
+    names_hex="${tables:$(( count * esz * 2 ))}"
     NCZ_ENTRIES=()
     for (( i = 0; i < count; i++ )); do
-        e=$(( i * 0x18 ))
+        e=$(( i * esz ))
         off="$(_ncz_le_int "$tables" "$e" 8)"
         size="$(_ncz_le_int "$tables" $(( e + 8 )) 8)"
         noff="$(_ncz_le_int "$tables" $(( e + 16 )) 4)"
@@ -492,46 +504,115 @@ ncz_pfs0_open() {
     return 0
 }
 
-# ncz_pfs0w_begin <out> <header_size> - start an output container like
-# nsz's Pfs0Stream: <header_size> bytes reserved (zeros) for the header,
-# files appended back to back after it.
-ncz_pfs0w_begin() {
-    NCZW_OUT="$1"; NCZW_HDR_SIZE="$2"
-    NCZW_NAMES=(); NCZW_OFFS=(); NCZW_SIZES=()
-    head -c "$2" /dev/zero > "$1"
+# ncz_pfs0_open <file> - ncz_cont_open for a whole-file PFS0 (NSP/NSZ).
+ncz_pfs0_open() {
+    ncz_cont_open "$1" 0 || return 1
+    [ "$NCZ_KIND" = pfs0 ] || { echo "not a PFS0 container (NSP/NSZ): $1" >&2; return 1; }
 }
 
-# ncz_pfs0w_mark / ncz_pfs0w_commit <name> - bracket appending one file:
-#     ncz_pfs0w_mark; producer >> "$NCZW_OUT"; ncz_pfs0w_commit <name>
+# ncz_xci_root <file> - the root HFS0's offset (XCI header field 0x130,
+# normally 0xF000). Sets NCZ_XCI_ROOT, NCZ_XCI_ROOT_SIZE (field 0x138) and
+# NCZ_XCI_ROOT_HASH (field 0x140, SHA-256 of the original root header).
+ncz_xci_root() {
+    local hdr
+    hdr="$(_ncz_read_hex "$1" $((0x100)) $((0x60)))"
+    [ "${hdr:0:8}" = "48454144" ] || { echo "not an XCI/XCZ (no HEAD magic at 0x100): $1" >&2; return 1; }
+    NCZ_XCI_ROOT="$(_ncz_le_int "$hdr" $((0x30)) 8)"
+    NCZ_XCI_ROOT_SIZE="$(_ncz_le_int "$hdr" $((0x38)) 8)"
+    NCZ_XCI_ROOT_HASH="${hdr:$(( 0x40 * 2 )):64}"
+}
+
+# ncz_contw_begin <out> <pfs0|hfs0> <base> <reserve> - start an output
+# container at byte <base> of <out> with <reserve> zero bytes held for its
+# header (the header is written last, once every entry is known). Base 0
+# creates <out>; any other base appends, and <out> must end exactly there.
+# Files are then appended back to back after the reserved area:
+#     ncz_contw_mark; producer >> "$NCZW_OUT"; ncz_contw_commit <name>
 # (appending in the current shell, not through a pipe into a function,
 # keeps the recorded entry list and the producer's exit status visible).
-ncz_pfs0w_mark() { NCZW_START="$(stat -c%s "$NCZW_OUT")"; }
-ncz_pfs0w_commit() {
-    NCZW_NAMES+=("$1"); NCZW_OFFS+=("$NCZW_START")
-    NCZW_SIZES+=($(( $(stat -c%s "$NCZW_OUT") - NCZW_START )))
+# NCZW_HASH=1 fills in HFS0 hashes (SHA-256 of each file's first 0x200
+# bytes) the way a gamecard image has them; 0 leaves them zero like nsz.
+NCZW_HASH=0
+ncz_contw_begin() {
+    NCZW_OUT="$1"; NCZW_KIND="$2"; NCZW_BASE="$3"; NCZW_HDR_SIZE="$4"
+    NCZW_NAMES=(); NCZW_OFFS=(); NCZW_SIZES=(); NCZW_HSIZES=(); NCZW_HASHES=()
+    if [ "$3" -eq 0 ]; then
+        head -c "$4" /dev/zero > "$1"
+    else
+        [ "$(stat -c%s "$1")" -eq "$3" ] || { echo "ncz_contw_begin: $1 doesn't end at $3" >&2; return 1; }
+        head -c "$4" /dev/zero >> "$1"
+    fi
+}
+ncz_contw_mark() { NCZW_START="$(stat -c%s "$NCZW_OUT")"; }
+ncz_contw_commit() {
+    local size hsize=0 hash=""
+    size=$(( $(stat -c%s "$NCZW_OUT") - NCZW_START ))
+    if [ "$NCZW_KIND" = hfs0 ] && [ "$NCZW_HASH" -eq 1 ]; then
+        hsize=$(( size < 0x200 ? size : 0x200 ))
+        hash="$(_ncz_raw "$NCZW_OUT" "$NCZW_START" "$hsize" | sha256sum | cut -c1-64)"
+    fi
+    NCZW_NAMES+=("$1"); NCZW_OFFS+=("$NCZW_START"); NCZW_SIZES+=("$size")
+    NCZW_HSIZES+=("$hsize"); NCZW_HASHES+=("$hash")
 }
 
-# ncz_pfs0w_finish <string_table_size> - write the header (nsz layout:
-# names NUL-joined plus a trailing NUL, zero-padded to the original string
-# table size unless they no longer fit; offsets relative to the end of
-# this header).
-ncz_pfs0w_finish() {
-    local strtab="$1" n="${#NCZW_NAMES[@]}" i names_len=0 h
-    for (( i = 0; i < n; i++ )); do names_len=$(( names_len + ${#NCZW_NAMES[i]} + 1 )); done
-    [ "$names_len" -le "$strtab" ] || strtab="$names_len"
-    h=$(( 0x10 + n * 0x18 + strtab ))
-    [ "$h" -le "$NCZW_HDR_SIZE" ] || { echo "PFS0 header ($h bytes) doesn't fit the reserved $NCZW_HDR_SIZE bytes" >&2; return 1; }
+# ncz_cont_names_len <name>... - string table bytes the names need (each
+# NUL-terminated).
+ncz_cont_names_len() {
+    local n len=0
+    for n in "$@"; do len=$(( len + ${#n} + 1 )); done
+    echo "$len"
+}
+
+# ncz_cont_strtab <pfs0|hfs0> <count> <names_len> <spec> - string table
+# size for a header: a number (kept if the names fit, else names_len),
+# "exact" (names_len) or "align" (padded so the header ends on 0x200).
+ncz_cont_strtab() {
+    local esz=$((0x18)) fixed
+    [ "$1" = hfs0 ] && esz=$((0x40))
+    case "$4" in
+        exact) echo "$3" ;;
+        align) fixed=$(( 0x10 + $2 * esz + $3 ))
+               echo $(( $3 + ( (fixed + 0x1FF) & ~0x1FF ) - fixed )) ;;
+        *)     if [ "$3" -le "$4" ]; then echo "$4"; else echo "$3"; fi ;;
+    esac
+}
+
+# ncz_contw_finish <strtab_spec> - write the header into the reserved area
+# (names NUL-joined, zero-padded per ncz_cont_strtab; offsets relative to
+# the end of the header). Sets NCZW_HDR_LEN. An HFS0 with no files ends
+# right after its header (nsz's layout for a dropped partition).
+ncz_contw_finish() {
+    local n="${#NCZW_NAMES[@]}" i names_len strtab h noff=0
+    names_len="$(ncz_cont_names_len "${NCZW_NAMES[@]+"${NCZW_NAMES[@]}"}")"
+    strtab="$(ncz_cont_strtab "$NCZW_KIND" "$n" "$names_len" "$1")"
+    if [ "$NCZW_KIND" = hfs0 ]; then h=$(( 0x10 + n * 0x40 + strtab )); else h=$(( 0x10 + n * 0x18 + strtab )); fi
+    [ "$h" -le "$NCZW_HDR_SIZE" ] || { echo "container header ($h bytes) doesn't fit the reserved $NCZW_HDR_SIZE bytes" >&2; return 1; }
     {
-        printf '50465330%s%s00000000' "$(_ncz_le_hex "$n" 4)" "$(_ncz_le_hex "$strtab" 4)"
-        local noff=0
+        if [ "$NCZW_KIND" = hfs0 ]; then printf '48465330'; else printf '50465330'; fi
+        printf '%s%s00000000' "$(_ncz_le_hex "$n" 4)" "$(_ncz_le_hex "$strtab" 4)"
         for (( i = 0; i < n; i++ )); do
-            printf '%s%s%s00000000' "$(_ncz_le_hex $(( NCZW_OFFS[i] - h )) 8)" \
+            printf '%s%s%s' "$(_ncz_le_hex $(( NCZW_OFFS[i] - NCZW_BASE - h )) 8)" \
                 "$(_ncz_le_hex "${NCZW_SIZES[i]}" 8)" "$(_ncz_le_hex "$noff" 4)"
+            if [ "$NCZW_KIND" = hfs0 ]; then
+                printf '%s%016d%s' "$(_ncz_le_hex "${NCZW_HSIZES[i]}" 4)" 0 "${NCZW_HASHES[i]:-$(printf '%064d' 0)}"
+            else
+                printf '00000000'
+            fi
             noff=$(( noff + ${#NCZW_NAMES[i]} + 1 ))
         done
         for (( i = 0; i < n; i++ )); do
             printf '%s' "${NCZW_NAMES[i]}" | xxd -p | tr -d '\n'; printf '00'
         done
         if [ "$strtab" -gt "$names_len" ]; then printf "%0$(( (strtab - names_len) * 2 ))d" 0; fi
-    } | tr -d '\n' | xxd -r -p | dd of="$NCZW_OUT" conv=notrunc status=none
+    } | tr -d '\n' | xxd -r -p | dd of="$NCZW_OUT" bs=64K oflag=seek_bytes seek="$NCZW_BASE" conv=notrunc status=none
+    NCZW_HDR_LEN="$h"
+    if [ "$NCZW_KIND" = hfs0 ] && [ "$n" -eq 0 ]; then
+        truncate -s $(( NCZW_BASE + h )) "$NCZW_OUT"
+    fi
 }
+
+# PFS0 shorthands (whole-file container at offset 0).
+ncz_pfs0w_begin() { ncz_contw_begin "$1" pfs0 0 "$2"; }
+ncz_pfs0w_mark() { ncz_contw_mark; }
+ncz_pfs0w_commit() { ncz_contw_commit "$1"; }
+ncz_pfs0w_finish() { ncz_contw_finish "$1"; }

@@ -18,8 +18,11 @@
 #   - a block-compressed NCZ (NCZBLOCK, like nsz -B makes) decompresses
 #     correctly, including a block stored uncompressed
 #   - -B block compression round-trips byte-identically
-# and finally that both paths write byte-identical NSZs and can each
-# decompress the other's output.
+# then does the same for a synthetic XCI (tests/xci_builder.sh) holding
+# those files in its secure partition: -K round trip byte-identical, nsz's
+# XCZ layout, other partitions dropped without -K, the card header's root
+# hash matched after rebuilding; and finally that both paths write
+# byte-identical NSZs/XCZs and can each decompress the other's output.
 #
 # Needs real keys (header_key, key_area_key_application_02, titlekek_02),
 # by default ~/.switch/prod.keys; skips if they're missing.
@@ -162,6 +165,34 @@ mkdir "$W/in"
 pfs0_pack "$W/in/Test Game [0100ABCD00000000][v0].nsp" "$A" "$B" "$C" "$D" "$TIK" "$W/${RIGHTS_ID_B}.cert"
 NSP="$W/in/Test Game [0100ABCD00000000][v0].nsp"
 echo "    $(stat -c%s "$NSP") bytes, 6 files"
+
+echo "--- building synthetic XCI (update: 1 non-NCA file, normal: empty, secure: the NSP's 6 files)"
+source "$SCRIPT_DIR/tests/xci_builder.sh"
+mkdir -p "$W/xp/update" "$W/xp/normal" "$W/xp/secure"
+head -c 3000 /dev/urandom > "$W/xp/update/0123456789abcdef0123456789abcdef.nca"
+cp "$A" "$B" "$C" "$D" "$TIK" "$W/${RIGHTS_ID_B}.cert" "$W/xp/secure/"
+XN="Test Game [0100ABCD00000000][v0]"
+XCI="$W/in/$XN.xci"
+xb_xci "$XCI" "$W" "$W/xp/update" "$W/xp/normal" "$W/xp/secure"
+echo "    $(stat -c%s "$XCI") bytes"
+
+# xci_file <xci> <partition> <name> - one file of an XCI/XCZ to stdout.
+xci_file() {
+    local f="$1" p="$2" nm="$3" line n o s pdata
+    ncz_xci_root "$f" && ncz_cont_open "$f" "$NCZ_XCI_ROOT" || return 1
+    pdata="$NCZ_DATA_OFF"
+    for line in "${NCZ_ENTRIES[@]}"; do
+        read -r n o s <<< "$line"
+        if [ "$n" = "$p" ]; then
+            ncz_cont_open "$f" $(( pdata + o )) || return 1
+            for line in "${NCZ_ENTRIES[@]+"${NCZ_ENTRIES[@]}"}"; do
+                read -r n o s <<< "$line"
+                [ "$n" = "$nm" ] && { _ncz_raw "$f" $(( NCZ_DATA_OFF + o )) "$s"; return 0; }
+            done
+        fi
+    done
+    return 1
+}
 
 MODE=""
 # run <switch-compress.sh args...> - runs the current MODE's path with a
@@ -308,6 +339,39 @@ suite() {
     else
         bad "block compression failed"; cat "$W/log"
     fi
+
+    echo "--- XCI -> XCZ -> XCI"
+    if run -K -V -o "$R/xk" "$XCI"; then ok "XCI compress -K -V succeeded"; else bad "XCI compress -K -V (log below)"; cat "$W/log"; fi
+    if run -D -o "$R/xku" "$R/xk/$XN.xcz" && cmp -s "$XCI" "$R/xku/$XN.xci"; then
+        ok "XCI round trip with -K is byte-identical (card header, cert, all partitions, hashes)"
+    else
+        bad "XCI round trip with -K differs (log below)"; cat "$W/log"
+    fi
+    grep -q "matches the card header" "$W/log" && ok "rebuilt layout matches the card header's root hash" || bad "no root-hash match reported"
+    if run -V -o "$R/x" "$XCI"; then
+        XCZ="$R/x/$XN.xcz"
+        grep -q "update partition (1 file(s)" "$W/log" && ok "update partition dropped without -K" || bad "no dropped-partition message"
+        cmp -s <(head -c $((0xF000)) "$XCI") <(head -c $((0xF000)) "$XCZ") && ok "card header and cert area kept" || bad "card header/cert area changed"
+        ncz_xci_root "$XCZ"; ncz_cont_open "$XCZ" "$NCZ_XCI_ROOT"
+        read -r n o s <<< "${NCZ_ENTRIES[0]}"
+        [ "$n" = update ] && [ $(( NCZ_DATA_OFF + o )) -eq $(( 0xF000 + 0x8000 )) ] && [ "$s" -eq $((0x200)) ] \
+            && ok "nsz XCZ layout (root header area 0x8000, empty partition 0x200)" || bad "unexpected XCZ layout: $n at $(( NCZ_DATA_OFF + o )) size $s"
+        xci_file "$XCZ" secure "$(basename "${A%a}z")" > /dev/null && xci_file "$XCZ" secure "$(basename "${B%a}z")" > /dev/null \
+            && ok "secure partition holds A and B as NCZ" || bad "NCZs missing from the secure partition"
+        xci_file "$XCZ" secure "$(basename "$C")" > /dev/null && bad "delta fragment kept without -K" || ok "delta fragment dropped"
+        if run -D -o "$R/xu" "$XCZ"; then
+            grep -q "differs from the original card" "$W/log" && ok "layout difference reported after dropping partitions" || bad "no layout note"
+            good=1
+            for f in "$A" "$B" "$D" "$TIK" "$W/${RIGHTS_ID_B}.cert"; do
+                xci_file "$R/xu/$XN.xci" secure "$(basename "$f")" | cmp -s - "$f" || good=0
+            done
+            [ "$good" -eq 1 ] && ok "every kept file comes back byte-identical" || bad "files differ after XCZ decompress"
+        else
+            bad "XCZ decompress failed (log below)"; cat "$W/log"
+        fi
+    else
+        bad "XCI compress failed (log below)"; cat "$W/log"
+    fi
 }
 
 if [ -x "$SCRIPT_DIR/bin/smtool" ] && { "$SCRIPT_DIR/bin/smtool" 2>&1 || true; } | grep -q ncz-compress; then
@@ -332,6 +396,13 @@ if [ -d "$W/smtool" ]; then
     MODE=""
     [ "$rc1" -eq 0 ] && cmp -s "$NSP" "$W/x1/$NAME.nsp" && ok "pure bash decompresses smtool's NSZ" || bad "pure bash on smtool's NSZ"
     [ "$rc2" -eq 0 ] && cmp -s "$NSP" "$W/x2/$NAME.nsp" && ok "smtool decompresses pure bash's block NSZ" || bad "smtool on pure bash's block NSZ"
+    for d in x xk; do
+        cmp -s "$W/smtool/$d/$XN.xcz" "$W/pure/$d/$XN.xcz" \
+            && ok "identical XCZ from both paths ($d)" || bad "XCZs differ between paths ($d)"
+    done
+    MODE=pure; run -D -o "$W/x3" "$W/smtool/xk/$XN.xcz"; rc3=$?
+    MODE=""
+    [ "$rc3" -eq 0 ] && cmp -s "$XCI" "$W/x3/$XN.xci" && ok "pure bash decompresses smtool's XCZ" || bad "pure bash on smtool's XCZ"
 fi
 
 

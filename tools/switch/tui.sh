@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # curator-tool-name: Switch
-# curator-tool-desc: Nintendo Switch: merge base + update + DLC into one NSP per game
+# curator-tool-desc: Nintendo Switch: merge base + update + DLC into one NSP per game, compress to NSZ/XCZ
 #
-# Terminal UI for the Switch tool. Wraps switch-merge.sh. Works on its own
+# Terminal UI for the Switch tool. Wraps switch-merge.sh and
+# switch-compress.sh. Works on its own
 # (./tui.sh from this folder - no Curator needed, so tools/switch/ can be
 # copied anywhere) or from Curator's menu (./curator switch).
 #
 # Settings are saved to ${XDG_CONFIG_HOME:-~/.config}/curator/switch.conf.
-# Merge logs are written to tools/switch/logs/.
+# Merge and compress logs are written to tools/switch/logs/.
 set -uo pipefail
 
 SWITCH_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
@@ -25,6 +26,7 @@ else
     TUI_BACKTITLE="Switch"
 fi
 MERGE_SH="$SWITCH_DIR/switch-merge.sh"
+COMPRESS_SH="$SWITCH_DIR/switch-compress.sh"
 SMTOOL="$SWITCH_DIR/bin/smtool"
 LOG_DIR="$SWITCH_DIR/logs"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/curator"
@@ -36,6 +38,13 @@ INPUT_DIR=""
 OUTPUT_DIR=""
 KEYS_FILE="$HOME/.switch/prod.keys"
 PURE=0
+# Compress screen
+COMPRESS_IN=""     # empty: the merge output folder if it exists, else the input folder
+COMPRESS_OUT=""    # empty: compressed/ or decompressed/ inside COMPRESS_IN
+C_LEVEL=18
+C_BLOCK=0
+C_KEEP=0
+C_VERIFY=1
 
 # The config is parsed as plain KEY=value lines (never sourced), and only
 # known keys are accepted.
@@ -48,6 +57,12 @@ load_settings() {
             OUTPUT_DIR) OUTPUT_DIR="$value" ;;
             KEYS_FILE)  KEYS_FILE="$value" ;;
             PURE)       [ "$value" = 1 ] && PURE=1 || PURE=0 ;;
+            COMPRESS_IN)  COMPRESS_IN="$value" ;;
+            COMPRESS_OUT) COMPRESS_OUT="$value" ;;
+            C_LEVEL)    [[ "$value" =~ ^[0-9]+$ ]] && [ "$value" -ge 1 ] && [ "$value" -le 22 ] && C_LEVEL="$value" ;;
+            C_BLOCK)    [ "$value" = 1 ] && C_BLOCK=1 || C_BLOCK=0 ;;
+            C_KEEP)     [ "$value" = 1 ] && C_KEEP=1 || C_KEEP=0 ;;
+            C_VERIFY)   [ "$value" = 0 ] && C_VERIFY=0 || C_VERIFY=1 ;;
         esac
     done < "$CONF"
 }
@@ -56,6 +71,8 @@ save_settings() {
     mkdir -p "$CONF_DIR"
     printf 'INPUT_DIR=%s\nOUTPUT_DIR=%s\nKEYS_FILE=%s\nPURE=%s\n' \
         "$INPUT_DIR" "$OUTPUT_DIR" "$KEYS_FILE" "$PURE" > "$CONF"
+    printf 'COMPRESS_IN=%s\nCOMPRESS_OUT=%s\nC_LEVEL=%s\nC_BLOCK=%s\nC_KEEP=%s\nC_VERIFY=%s\n' \
+        "$COMPRESS_IN" "$COMPRESS_OUT" "$C_LEVEL" "$C_BLOCK" "$C_KEEP" "$C_VERIFY" >> "$CONF"
 }
 
 # Output folder actually used: the setting, or <input>/merged by default.
@@ -63,6 +80,12 @@ effective_output() {
     if [ -n "$OUTPUT_DIR" ]; then printf '%s' "$OUTPUT_DIR"
     elif [ -n "$INPUT_DIR" ]; then printf '%s' "$INPUT_DIR/merged"
     fi
+}
+
+# show_path <path> <fallback> - the path with ~ for $HOME, or the fallback
+# text when it's empty.
+show_path() {
+    if [ -n "$1" ]; then tui_tilde "$1"; else printf '%s' "$2"; fi
 }
 
 mode_label() {
@@ -121,8 +144,11 @@ run_checks() {
     s=""
     command -v xxd >/dev/null 2>&1 || s+=" xxd"
     command -v openssl >/dev/null 2>&1 || s+=" openssl"
+    if [ "$PURE" -eq 1 ] && ! command -v zstd >/dev/null 2>&1; then
+        s+=" zstd"
+    fi
     if [ -z "$s" ]; then
-        CHECK_ITEMS+=("tools" "[ OK ] Required programs: xxd, openssl")
+        CHECK_ITEMS+=("tools" "[ OK ] Required programs: xxd, openssl$([ "$PURE" -eq 1 ] && echo ", zstd")")
     else
         CHECK_FAILS=$((CHECK_FAILS + 1))
         CHECK_ITEMS+=("tools" "[FAIL] Missing programs:$s")
@@ -188,11 +214,11 @@ setup_screen() {
         case "$choice" in
             keys)   set_keys ;;
             smtool) build_smtool ;;
-            tools)  tui_msg "Required programs" "switch-merge needs xxd and openssl.
+            tools)  tui_msg "Required programs" "The Switch tools need xxd and openssl; pure-bash mode also needs the zstd program to compress.
 
-Arch:          sudo pacman -S vim openssl      (xxd ships with vim)
-Debian/Ubuntu: sudo apt install xxd openssl
-Fedora:        sudo dnf install vim-common openssl" ;;
+Arch:          sudo pacman -S vim openssl zstd      (xxd ships with vim)
+Debian/Ubuntu: sudo apt install xxd openssl zstd
+Fedora:        sudo dnf install vim-common openssl zstd" ;;
             build)  build_smtool ;;
             input)  set_input ;;
             output) set_output ;;
@@ -237,8 +263,8 @@ settings_screen() {
         out="$(effective_output)"
         [ -z "$OUTPUT_DIR" ] && [ -n "$out" ] && out="$out (default)"
         choice="$(tui_menu "Settings" "Saved to $(tui_tilde "$CONF")" \
-            "input"  "Input folder:  ${INPUT_DIR:+$(tui_tilde "$INPUT_DIR")}${INPUT_DIR:-(not set)}" \
-            "output" "Output folder: ${out:+$(tui_tilde "$out")}${out:-(set an input folder first)}" \
+            "input"  "Input folder:  $(show_path "$INPUT_DIR" "(not set)")" \
+            "output" "Output folder: $(show_path "$out" "(set an input folder first)")" \
             "keys"   "Keys file:     $(tui_tilde "$KEYS_FILE")" \
             "mode"   "Mode:          $(mode_label)")" || return
         case "$choice" in
@@ -430,16 +456,207 @@ logs_screen() {
     local f
     while IFS= read -r f; do
         items+=("$(basename "$f")" "$(grep -m1 '^==> Batch summary' "$f" | sed 's/^==> //')")
-    done < <(ls -1t "$LOG_DIR"/merge-*.log 2>/dev/null | head -n 30)
+    done < <(ls -1t "$LOG_DIR"/merge-*.log "$LOG_DIR"/compress-*.log "$LOG_DIR"/decompress-*.log 2>/dev/null | head -n 30)
     if [ "${#items[@]}" -eq 0 ]; then
-        tui_msg "Merge logs" "No merge logs yet. They are saved to $(tui_tilde "$LOG_DIR") after each merge."
+        tui_msg "Logs" "No logs yet. They are saved to $(tui_tilde "$LOG_DIR") after each merge or compress run."
         return
     fi
     local choice
     while true; do
-        choice="$(tui_menu "Merge logs" "Newest first:" "${items[@]}")" || return
+        choice="$(tui_menu "Logs" "Newest first:" "${items[@]}")" || return
         tui_textfile "$choice" "$LOG_DIR/$choice"
     done
+}
+
+# ---------------------------------------------------------------- compress
+
+# Folder the Compress screen works on: its own setting, else the merge
+# output folder (if it exists), else the merge input folder.
+compress_input() {
+    local out
+    if [ -n "$COMPRESS_IN" ]; then printf '%s' "$COMPRESS_IN"; return; fi
+    out="$(effective_output)"
+    if [ -n "$out" ] && [ -d "$out" ]; then printf '%s' "$out"
+    else printf '%s' "$INPUT_DIR"; fi
+}
+
+# compress_output <0|1> - output folder for compressing (0) or decompressing (1).
+compress_output() {
+    local in
+    if [ -n "$COMPRESS_OUT" ]; then printf '%s' "$COMPRESS_OUT"; return; fi
+    in="$(compress_input)"
+    [ -n "$in" ] || return 0
+    if [ "$1" -eq 1 ]; then printf '%s' "$in/decompressed"; else printf '%s' "$in/compressed"; fi
+}
+
+# count_ext <dir> <ext>... - files directly in <dir> with any of the extensions.
+count_ext() {
+    local d="$1" e; shift
+    local -a args=()
+    for e; do args+=(${args[0]+-o} -iname "*.$e"); done
+    find "$d" -maxdepth 1 -type f \( "${args[@]}" \) 2>/dev/null | wc -l
+}
+
+describe_compress_dir() {
+    local c d
+    c="$(count_ext "$1" nsp xci)"; d="$(count_ext "$1" nsz xcz)"
+    if [ "$c" -gt 0 ] && [ "$d" -gt 0 ]; then echo "$c to compress, $d compressed"
+    elif [ "$c" -gt 0 ]; then echo "$c to compress"
+    elif [ "$d" -gt 0 ]; then echo "$d compressed"
+    fi
+}
+
+compress_set_input() {
+    local d
+    d="$(tui_pick_dir "Choose the folder with files to compress or decompress" "$(compress_input)" describe_compress_dir)" || return 1
+    COMPRESS_IN="$d"
+    save_settings
+}
+
+compress_set_output() {
+    local d
+    if [ -n "$COMPRESS_OUT" ] && tui_yesno "Compress output folder" "Output folder is currently:
+$(tui_tilde "$COMPRESS_OUT")
+
+Reset it to the default ('compressed' or 'decompressed' inside the folder being processed), or choose another folder?" "Reset" "Choose"; then
+        COMPRESS_OUT=""
+        save_settings
+        return 0
+    fi
+    d="$(tui_pick_dir "Choose where compressed/decompressed files go" "${COMPRESS_OUT:-$(compress_input)}")" || return 1
+    COMPRESS_OUT="$d"
+    save_settings
+}
+
+compress_set_level() {
+    local v
+    v="$(tui_input "Compression level" "zstd level, 1-22. Higher is smaller and slower; 18 is the usual choice (nsz's default). 19-22 get much slower for little gain." "$C_LEVEL")" || return
+    if [[ "$v" =~ ^[0-9]+$ ]] && [ "$v" -ge 1 ] && [ "$v" -le 22 ]; then
+        C_LEVEL="$v"; save_settings
+    else
+        tui_msg "Compression level" "Level must be a number from 1 to 22 (got: $v)."
+    fi
+}
+
+compress_screen() {
+    local choice in out_c out_d nc nd fmt keep verify
+    while true; do
+        in="$(compress_input)"
+        out_c="$(compress_output 0)"; out_d="$(compress_output 1)"
+        nc=0; nd=0
+        if [ -n "$in" ] && [ -d "$in" ]; then nc="$(count_ext "$in" nsp xci)"; nd="$(count_ext "$in" nsz xcz)"; fi
+        if [ "$C_BLOCK" -eq 1 ]; then fmt="Block (random access, slightly larger)"; else fmt="Solid (smallest)"; fi
+        if [ "$C_KEEP" -eq 1 ]; then keep="Keep everything"; else keep="Drop update deltas and XCI system partitions (like nsz)"; fi
+        if [ "$C_VERIFY" -eq 1 ]; then verify="On (decompress and hash-check every NCA)"; else verify="Off"; fi
+        choice="$(tui_menu "Compress" "NSP/XCI -> NSZ/XCZ, and back. Compressed games install and run in tools that support NSZ/XCZ.
+Mode: $(mode_label)" \
+            "input"  "Folder:   $(show_path "$in" "(not set)")" \
+            "output" "Output:   $(show_path "$COMPRESS_OUT" "compressed/ or decompressed/ inside the folder")" \
+            "level"  "Level:    $C_LEVEL" \
+            "format" "Format:   $fmt" \
+            "keep"   "Contents: $keep" \
+            "verify" "Verify:   $verify" \
+            "run_c"  ">> Compress $nc file(s) (.nsp/.xci)" \
+            "run_d"  ">> Decompress $nd file(s) (.nsz/.xcz)")" || return
+        case "$choice" in
+            input)  compress_set_input ;;
+            output) compress_set_output ;;
+            level)  compress_set_level ;;
+            format) C_BLOCK=$(( 1 - C_BLOCK )); save_settings ;;
+            keep)   C_KEEP=$(( 1 - C_KEEP )); save_settings ;;
+            verify) C_VERIFY=$(( 1 - C_VERIFY )); save_settings ;;
+            run_c)  compress_confirm 0 ;;
+            run_d)  compress_confirm 1 ;;
+        esac
+    done
+}
+
+# compress_confirm <0|1> - checks, a confirmation, then run_compress.
+compress_confirm() {
+    local dec="$1" in out n what verb free parent lines="" i
+    in="$(compress_input)"
+    if [ -z "$in" ] || [ ! -d "$in" ]; then
+        compress_set_input || return
+        in="$(compress_input)"
+    fi
+    run_checks
+    if [ "$CHECK_FAILS" -gt 0 ]; then
+        for (( i = 1; i < ${#CHECK_ITEMS[@]}; i += 2 )); do
+            [[ "${CHECK_ITEMS[i]}" == "[FAIL]"* ]] && lines+="${CHECK_ITEMS[i]}"$'\n'
+        done
+        tui_msg "Not ready" "Fix these first (Switch > Setup checks):
+
+$lines"
+        return
+    fi
+    if [ "$dec" -eq 1 ]; then n="$(count_ext "$in" nsz xcz)"; what=".nsz or .xcz"; verb="Decompress"
+    else n="$(count_ext "$in" nsp xci)"; what=".nsp or .xci"; verb="Compress"; fi
+    if [ "$n" -eq 0 ]; then
+        tui_msg "Nothing to do" "No $what files in:
+$(tui_tilde "$in")
+
+Only files directly in this folder are used (not subfolders)."
+        return
+    fi
+    out="$(compress_output "$dec")"
+    parent="$out"; while [ ! -d "$parent" ]; do parent="$(dirname "$parent")"; done
+    free="$(df -h --output=avail "$parent" 2>/dev/null | tail -n1 | tr -d ' ')"
+    local opts=""
+    [ "$dec" -eq 0 ] && opts="
+Level:   $C_LEVEL, $([ "$C_BLOCK" -eq 1 ] && echo block || echo solid)$([ "$C_KEEP" -eq 1 ] && echo ", keep everything")$([ "$C_VERIFY" -eq 1 ] && echo ", verify")"
+    tui_yesno "$verb" "$verb $n file(s)?
+
+Input:   $(tui_tilde "$in")
+Output:  $(tui_tilde "$out") (${free:-?} free)
+Mode:    $(mode_label)$opts
+
+Existing output files are skipped. Every NCA is hash-checked when decompressing." "$verb" "Cancel" || return
+    run_compress "$dec" "$in" "$out"
+}
+
+# run_compress <0|1> <in> <out> - runs switch-compress.sh in the plain
+# terminal with a live log, saves the log, then shows the summary.
+run_compress() {
+    local dec="$1" in="$2" out="$3" log rc summary done_lines name
+    local -a args=(-o "$out" -k "$KEYS_FILE")
+    [ "$PURE" -eq 1 ] && args+=(--pure-bash)
+    if [ "$dec" -eq 1 ]; then
+        args+=(-D); name=decompress
+    else
+        name=compress
+        args+=(-l "$C_LEVEL")
+        [ "$C_BLOCK" -eq 1 ] && args+=(-B)
+        [ "$C_KEEP" -eq 1 ] && args+=(-K)
+        [ "$C_VERIFY" -eq 1 ] && args+=(-V)
+    fi
+    mkdir -p "$LOG_DIR"
+    log="$LOG_DIR/$name-$(date +%Y%m%d-%H%M%S).log"
+
+    clear
+    echo "$TUI_BACKTITLE > Compress"
+    echo "Input:  $in"
+    echo "Output: $out"
+    echo "Log:    $log"
+    echo "Press Ctrl+C to stop."
+    echo
+
+    trap 'echo; echo "==> Interrupted by user"' INT
+    "$COMPRESS_SH" "${args[@]}" "$in" 2>&1 | tee "$log"
+    rc=${PIPESTATUS[0]}
+    trap - INT
+
+    tui_pause "Finished (exit status $rc). Press Enter for the summary..."
+
+    summary="$(sed -n '/^==> Batch summary/,$p' "$log")"
+    done_lines="$(grep -E '^==> \[.*\] Done in ' "$log" | sed -E 's/^==> \[(.*)\] Done in ([0-9]+s): ([^/]*) \/.*/  \1\n      \3 in \2/')"
+    [ -n "$summary" ] || summary="The run stopped before finishing (exit status $rc).
+Check the log for errors."
+    [ -n "$done_lines" ] && summary+=$'\n\nCreated:\n'"$done_lines"
+    if tui_yesno "${name^} result" "$summary
+
+Log: $(tui_tilde "$log")" "View log" "Close"; then
+        tui_textfile "$(basename "$log")" "$log"
+    fi
 }
 
 # ---------------------------------------------------------------- main menu
@@ -454,18 +671,20 @@ main() {
         else setup_desc="$CHECK_FAILS problem(s) to fix"; fi
         if [ -n "$INPUT_DIR" ]; then input_desc="Input: $(tui_tilde "$INPUT_DIR")"
         else input_desc="No input folder chosen yet"; fi
-        choice="$(TUI_CANCEL_LABEL="$quit_label" tui_menu "Switch" "Merge Nintendo Switch base games, updates and DLC into one installable NSP per game.
+        choice="$(TUI_CANCEL_LABEL="$quit_label" tui_menu "Switch" "Merge Nintendo Switch base games, updates and DLC into one installable NSP per game, and compress games to NSZ/XCZ.
 $input_desc" \
             "Setup"    "Setup checks: $setup_desc" \
             "Settings" "Input/output folders, keys file, mode" \
             "Scan"     "Scan & preview: see which games will be merged" \
             "Merge"    "Merge everything in the input folder" \
-            "Logs"     "View previous merge logs")" || break
+            "Compress" "Compress NSP/XCI to NSZ/XCZ, or decompress back" \
+            "Logs"     "View previous merge and compress logs")" || break
         case "$choice" in
             Setup)    setup_screen ;;
             Settings) settings_screen ;;
             Scan)     scan_screen ;;
             Merge)    merge_screen ;;
+            Compress) compress_screen ;;
             Logs)     logs_screen ;;
         esac
     done
