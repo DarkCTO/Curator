@@ -41,6 +41,10 @@ int cmd_romfs_build(int argc, char **argv);
 int cmd_build_cnmt(int argc, char **argv);
 int cmd_build_meta_nca(int argc, char **argv);
 int cmd_build_program_nca(int argc, char **argv);
+int cmd_ncz_nca_info(int argc, char **argv);
+int cmd_ncz_sections(int argc, char **argv);
+int cmd_ncz_compress(int argc, char **argv);
+int cmd_ncz_decompress(int argc, char **argv);
 
 int main(int argc, char **argv) {
     if (argc < 2) {
@@ -75,7 +79,11 @@ int main(int argc, char **argv) {
             "  romfs-build <in_dir> <out_path>\n"
             "  build-cnmt <out_path> <application|addon> <title_id_hex> <title_version> <program_or_-> <control_or_-> <legal_or_-> <data_or_->\n"
             "  build-meta-nca <out_nca> <title_id_hex> <title_version> --keys <keys_file> [--program <nca>] [--control <nca>] [--legal <nca>] [--data <nca>] [--digest <hex64>]\n"
-            "  build-program-nca <out_nca> <title_id_hex> --keys <keys_file> --romfs-dir <dir> --exefs <file> [--exefs <file> ...]\n");
+            "  build-program-nca <out_nca> <title_id_hex> --keys <keys_file> --romfs-dir <dir> --exefs <file> [--exefs <file> ...]\n"
+            "  ncz-nca-info <container> <offset> --keys <keys_file>\n"
+            "  ncz-sections <container> <offset> <nca_size> --keys <keys_file> [--titlekey <hex32>]\n"
+            "  ncz-compress <container> <offset> <nca_size> <sections_file> --level <1-22> [--long] [--threads <n>] [--block <exp>]\n"
+            "  ncz-decompress <container> <offset> <ncz_size>\n");
         return 1;
     }
 
@@ -112,6 +120,10 @@ int main(int argc, char **argv) {
     if (strcmp(sub, "build-cnmt") == 0) return cmd_build_cnmt(sargc, sargv);
     if (strcmp(sub, "build-meta-nca") == 0) return cmd_build_meta_nca(sargc, sargv);
     if (strcmp(sub, "build-program-nca") == 0) return cmd_build_program_nca(sargc, sargv);
+    if (strcmp(sub, "ncz-nca-info") == 0) return cmd_ncz_nca_info(sargc, sargv);
+    if (strcmp(sub, "ncz-sections") == 0) return cmd_ncz_sections(sargc, sargv);
+    if (strcmp(sub, "ncz-compress") == 0) return cmd_ncz_compress(sargc, sargv);
+    if (strcmp(sub, "ncz-decompress") == 0) return cmd_ncz_decompress(sargc, sargv);
 
     fprintf(stderr, "smtool: unknown subcommand '%s'\n", sub);
     return 1;

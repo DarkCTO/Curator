@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
-# lib/ncz.sh - pure-bash NCZ/NSZ support for switch-compress.sh --pure-bash.
+# lib/ncz.sh - pure-bash NCZ/NSZ support: switch-compress.sh's --pure-bash
+# path, and the container (PFS0/ticket) helpers both of its paths share.
+# src/smtool/ncz.c is the compiled counterpart of the NCZ functions here;
+# the two produce byte-identical output (tests/ncz_roundtrip.sh).
 #
-# NCZ is nsz's compressed NCA (https://github.com/nicoboss/nsz, format doc
-# docs/formats.md). This file reimplements nsz 5.0.0's SOLID compression
-# and its NCZ decompression (solid and block) with bash + dd + xxd +
-# openssl + the zstd CLI, reading NCAs directly out of their NSP/NSZ
-# container (never extracting them to disk first).
+# NCZ is the compressed-NCA format introduced by nsz
+# (https://github.com/nicoboss/nsz, docs/formats.md). It's reimplemented
+# here from nsz 5.0.0's source - solid and block compression, and
+# decompression of both - with bash + dd + xxd + openssl + the zstd CLI,
+# reading NCAs directly out of their NSP/NSZ container (never extracting
+# them to disk first). nsz itself is not used.
 #
 # Sources (must be sourced first): lib/binfmt.sh, lib/nca_header.sh
 # (xts_decrypt_sector, aes_ecb_hex), lib/nca_content.sh
@@ -16,7 +20,7 @@
 #   0x0000  first 0x4000 bytes of the NCA, copied raw (header stays encrypted)
 #   0x4000  "NCZSECTN", u64 count, count x { u64 offset, u64 size,
 #           u64 cryptoType, u64 0, key[16], counter[16] }
-#   [opt]   "NCZBLOCK" block header (only written by nsz -B; we read it)
+#   [opt]   "NCZBLOCK" block header + block size list (block mode, -B)
 #   ...     one zstd frame: the NCA from 0x4000 to its end, with every
 #           CTR section decrypted. Bytes between 0x4000 and the first
 #           section (if any) are included raw and not listed as a section.
@@ -248,15 +252,25 @@ _ncz_bktr_sections() {
 
 # ---------------------------------------------------------------- compress
 
-# ncz_compress <container> <base> <nca_size> <sections_file> <level> <long 0|1> <threads>
-# Writes the NCZ to stdout. sections_file holds ncz_sections output.
+# ncz_compress <container> <base> <nca_size> <sections_file> <level> <long 0|1> <threads> [<block_exp>]
+# Writes the NCZ to stdout. sections_file holds ncz_sections output
+# (lines "<offset> <size> <type> <key> <counter>"; a "PACKED=" line is
+# ignored). With <block_exp> (14-32), writes a block NCZ instead of a
+# solid one (see _ncz_block_frames).
+# zstd settings match smtool's ncz-compress exactly (checksum on, LDM with
+# windowLog 27 for --long, <threads> workers for solid, single-threaded
+# per block) so both paths produce byte-identical NCZs.
 ncz_compress() {
-    local src="$1" base="$2" nca_size="$3" secfile="$4" level="$5" long="$6" threads="$7"
-    local -a zargs=(-q -c "-$level" "-T$threads")
+    local src="$1" base="$2" nca_size="$3" secfile="$4" level="$5" long="$6" threads="$7" block_exp="${8:-0}"
+    local -a zargs=(-q -c "-$level")
     [ "$level" -gt 19 ] && zargs+=(--ultra)
     [ "$long" -eq 1 ] && zargs+=(--long=27)
 
     local count off size ctype key ctr first_off=""
+    local clean
+    clean="$(mktemp)"
+    grep -v '^PACKED=' "$secfile" | grep . > "$clean"
+    secfile="$clean"
     count="$(grep -c . "$secfile")"
 
     # 1) raw first 0x4000 bytes, 2) NCZSECTN header, 3) one zstd frame.
@@ -286,7 +300,44 @@ ncz_compress() {
                 _ncz_raw "$src" $(( base + s )) $(( e - s ))
             fi
         done < "$secfile"
-    } | zstd "${zargs[@]}"
+    } | if [ "$block_exp" -gt 0 ]; then
+            _ncz_block_frames "$block_exp" $(( nca_size - NCZ_INCOMPRESSIBLE )) "${zargs[@]}" --single-thread
+        else
+            zstd "${zargs[@]}" "-T$threads"
+        fi
+    local rc=$?
+    rm -f "$clean"
+    return $rc
+}
+
+# _ncz_block_frames <exp> <total_bytes> <zstd args...> - reads the
+# plaintext stream on stdin and writes the NCZBLOCK header, the block size
+# list and the blocks (nsz -B layout: each 2^exp block is its own zstd
+# frame, or stored raw when compressing doesn't make it smaller).
+_ncz_block_frames() {
+    local exp="$1" total="$2"
+    shift 2
+    local bsize=$(( 1 << exp )) nblocks i len clen sizes="" dir
+    nblocks=$(( (total + bsize - 1) / bsize ))
+    dir="$(mktemp -d)"
+    : > "$dir/data"
+    for (( i = 0; i < nblocks; i++ )); do
+        _ncz_take "$bsize" > "$dir/blk"
+        len="$(stat -c%s "$dir/blk")"
+        [ "$len" -gt 0 ] || { echo "unexpected end of NCA data at block $i" >&2; rm -rf "$dir"; return 1; }
+        zstd "$@" "$dir/blk" > "$dir/blk.zst" || { rm -rf "$dir"; return 1; }
+        clen="$(stat -c%s "$dir/blk.zst")"
+        if [ "$clen" -lt "$len" ]; then cat "$dir/blk.zst" >> "$dir/data"; else cat "$dir/blk" >> "$dir/data"; clen="$len"; fi
+        sizes+="$(_ncz_le_hex "$clen" 4)"
+    done
+    {
+        printf '4e435a424c4f434b0201%02x%02x' 0 "$exp"   # "NCZBLOCK", version 2, type 1
+        _ncz_le_hex "$nblocks" 4
+        _ncz_le_hex "$total" 8
+        printf '%s' "$sizes"
+    } | xxd -r -p
+    cat "$dir/data"
+    rm -rf "$dir"
 }
 
 # ---------------------------------------------------------------- decompress

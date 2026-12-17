@@ -28,7 +28,7 @@
  * Effective generation = max(CryptoType, CryptoType2), decremented by
  * one UNLESS already 0 (0 and 1 both mean "master key 0" - Nintendo's
  * own off-by-one encoding, matches hactool nca.c exactly). */
-static int nca_crypto_type(const unsigned char *header) {
+int nca_crypto_type(const unsigned char *header) {
     int t1 = header[0x206];
     int t2 = header[0x220];
     int gen = t1 > t2 ? t1 : t2;
@@ -59,7 +59,7 @@ static const char *kaek_name(int idx) {
  * (confirmed against hactool 1.4.0 nca.c: decrypted_keys[2] is what gets
  * handed to AES_MODE_CTR). Unwrapped with a single AES-128-ECB decrypt
  * keyed by key_area_key_<family>_<generation> from prod.keys. */
-static int nca_content_key_standard(const unsigned char *header, const char *keys_path, unsigned char out_key[16]) {
+int nca_content_key_standard(const unsigned char *header, const char *keys_path, unsigned char out_key[16]) {
     int gen = nca_crypto_type(header);
     int kaek_idx = nca_kaek_index(header);
     const char *name = kaek_name(kaek_idx);
@@ -100,7 +100,7 @@ static int nca_content_key_standard(const unsigned char *header, const char *key
  * dump) and the NCA's own crypto-type generation. Single AES-128-ECB
  * unwrap with titlekek_<generation> from prod.keys (confirmed against
  * hactool 1.4.0 nca.c:459). */
-static int nca_content_key_titlekey(const unsigned char titlekey[16], int gen, const char *keys_path, unsigned char out_key[16]) {
+int nca_content_key_titlekey(const unsigned char titlekey[16], int gen, const char *keys_path, unsigned char out_key[16]) {
     char key_name[64];
     snprintf(key_name, sizeof(key_name), "titlekek_%02x", gen);
     char *titlekek_hex = keys_file_lookup(keys_path, key_name, 32);

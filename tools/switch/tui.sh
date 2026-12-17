@@ -89,7 +89,7 @@ count_game_files() {
 
 have_build_deps() {
     command -v make >/dev/null 2>&1 && command -v cc >/dev/null 2>&1 \
-        && printf '#include <openssl/evp.h>\n' | cc -E -x c - >/dev/null 2>&1
+        && printf '#include <openssl/evp.h>\n#include <zstd.h>\n' | cc -E -x c - >/dev/null 2>&1
 }
 
 # Runs every check. Sets CHECK_FAILS (blocking problems) and fills
@@ -106,7 +106,10 @@ run_checks() {
         CHECK_ITEMS+=("keys" "[FAIL] Keys file not found: $(tui_tilde "$KEYS_FILE")")
     fi
 
-    if [ -x "$SMTOOL" ]; then
+    if [ -x "$SMTOOL" ] && ! { "$SMTOOL" 2>&1 || true; } | grep -q ncz-compress; then
+        CHECK_FAILS=$((CHECK_FAILS + 1))
+        CHECK_ITEMS+=("smtool" "[FAIL] smtool is out of date (select to rebuild)")
+    elif [ -x "$SMTOOL" ]; then
         CHECK_ITEMS+=("smtool" "[ OK ] smtool is built (select to rebuild)")
     elif [ "$PURE" -eq 1 ]; then
         CHECK_ITEMS+=("smtool" "[WARN] smtool not built; pure-bash mode is on (much slower)")
@@ -126,7 +129,7 @@ run_checks() {
     fi
 
     if have_build_deps; then
-        CHECK_ITEMS+=("build" "[ OK ] Build tools: cc, make, OpenSSL headers")
+        CHECK_ITEMS+=("build" "[ OK ] Build tools: cc, make, OpenSSL and zstd headers")
     elif [ -x "$SMTOOL" ]; then
         CHECK_ITEMS+=("build" "[WARN] Build tools missing (only needed to rebuild smtool)")
     else
@@ -157,11 +160,11 @@ run_checks() {
 
 build_smtool() {
     if ! have_build_deps; then
-        tui_msg "Build smtool" "Building smtool needs a C compiler (cc), make and the OpenSSL development headers.
+        tui_msg "Build smtool" "Building smtool needs a C compiler (cc), make and the OpenSSL and zstd development headers.
 
-Arch:          sudo pacman -S base-devel openssl
-Debian/Ubuntu: sudo apt install build-essential libssl-dev
-Fedora:        sudo dnf install gcc make openssl-devel"
+Arch:          sudo pacman -S base-devel openssl zstd
+Debian/Ubuntu: sudo apt install build-essential libssl-dev libzstd-dev
+Fedora:        sudo dnf install gcc make openssl-devel libzstd-devel"
         return
     fi
     clear

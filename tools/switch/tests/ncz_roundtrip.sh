@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# tests/ncz_roundtrip.sh - end-to-end test of switch-compress.sh --pure-bash
-# on a SYNTHETIC NSP built at runtime (no game data involved).
+# tests/ncz_roundtrip.sh - end-to-end test of switch-compress.sh, both the
+# default bin/smtool path and --pure-bash, on a SYNTHETIC NSP built at
+# runtime (no game data involved).
 #
 # Builds encrypted NCAs that exercise every path in lib/ncz.sh:
 #   A  Program NCA, standard crypto (key area), first section at 0x4000
@@ -9,13 +10,16 @@
 #      counters plus the tail (subsection table) range
 #   C  Data NCA (delta fragment): dropped unless -K
 #   D  .cnmt.nca: copied as-is
-# then compresses with --pure-bash (with and without -K, with -V),
-# decompresses again, and checks:
+# then, for each path, compresses (with and without -K, with -V, solid
+# and block), decompresses again, and checks:
 #   - with -K the round trip is byte-identical to the original NSP
 #   - without -K the delta fragment is gone and everything else survives
 #   - the NCZ zstd stream really holds the DECRYPTED plaintext
 #   - a block-compressed NCZ (NCZBLOCK, like nsz -B makes) decompresses
 #     correctly, including a block stored uncompressed
+#   - -B block compression round-trips byte-identically
+# and finally that both paths write byte-identical NSZs and can each
+# decompress the other's output.
 #
 # Needs real keys (header_key, key_area_key_application_02, titlekek_02),
 # by default ~/.switch/prod.keys; skips if they're missing.
@@ -40,8 +44,8 @@ source "$SCRIPT_DIR/lib/ncz.sh"
 W="$(mktemp -d)"
 trap 'rm -rf "$W"' EXIT
 PASS=0; FAIL=0
-ok()   { echo "PASS: $1"; PASS=$((PASS + 1)); }
-bad()  { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
+ok()   { echo "PASS: ${MODE:+[$MODE] }$1"; PASS=$((PASS + 1)); }
+bad()  { echo "FAIL: ${MODE:+[$MODE] }$1"; FAIL=$((FAIL + 1)); }
 key()  { grep -m1 -oP "^$1\s*=\s*\K[0-9a-fA-F]+" "$KEYS" | tr 'A-F' 'a-f' | cut -c1-"${2:-32}"; }
 
 # set_hex <varname> <byte_offset> <hex> - overwrite bytes in a hex string.
@@ -159,107 +163,165 @@ pfs0_pack "$W/in/Test Game [0100ABCD00000000][v0].nsp" "$A" "$B" "$C" "$D" "$TIK
 NSP="$W/in/Test Game [0100ABCD00000000][v0].nsp"
 echo "    $(stat -c%s "$NSP") bytes, 6 files"
 
-run() { bash "$SCRIPT_DIR/switch-compress.sh" --pure-bash -k "$KEYS" "$@" >"$W/log" 2>&1; }
+MODE=""
+# run <switch-compress.sh args...> - runs the current MODE's path with a
+# fixed thread count, so outputs of the two paths can be compared byte for byte.
+run() {
+    local -a m=()
+    [ "$MODE" = "pure" ] && m=(--pure-bash)
+    bash "$SCRIPT_DIR/switch-compress.sh" "${m[@]}" -t 2 -k "$KEYS" "$@" >"$W/log" 2>&1
+}
 
-echo "--- compress with -K -V, then decompress"
-if run -K -V -o "$W/z" "$NSP"; then ok "compress -K -V succeeded"; else bad "compress -K -V (log below)"; cat "$W/log"; fi
-NSZ="$W/z/Test Game [0100ABCD00000000][v0].nsz"
-if [ -f "$NSZ" ]; then
-    grep -q "verified" "$W/log" && ok "built-in -V verification ran" || bad "no verification output"
-    [ "$(stat -c%s "$NSZ")" -lt $(( $(stat -c%s "$NSP") / 4 )) ] && ok "NSZ is much smaller ($(stat -c%s "$NSZ") bytes)" || bad "NSZ not smaller"
-    if run -D -o "$W/u" "$NSZ" && cmp -s "$NSP" "$W/u/Test Game [0100ABCD00000000][v0].nsp"; then
-        ok "round trip with -K is byte-identical"
-    else
-        bad "round trip with -K differs"; cat "$W/log"
+# suite <smtool|pure> - every check, for one implementation.
+suite() {
+    MODE="$1"
+    local R="$W/$MODE"
+    mkdir -p "$R"
+    echo "=== $MODE path"
+    echo "--- compress with -K -V, then decompress"
+    if run -K -V -o "$R/z" "$NSP"; then ok "compress -K -V succeeded"; else bad "compress -K -V (log below)"; cat "$W/log"; fi
+    NSZ="$R/z/Test Game [0100ABCD00000000][v0].nsz"
+    if [ -f "$NSZ" ]; then
+        grep -q "verified" "$W/log" && ok "built-in -V verification ran" || bad "no verification output"
+        [ "$(stat -c%s "$NSZ")" -lt $(( $(stat -c%s "$NSP") / 4 )) ] && ok "NSZ is much smaller ($(stat -c%s "$NSZ") bytes)" || bad "NSZ not smaller"
+        if run -D -o "$R/u" "$NSZ" && cmp -s "$NSP" "$R/u/Test Game [0100ABCD00000000][v0].nsp"; then
+            ok "round trip with -K is byte-identical"
+        else
+            bad "round trip with -K differs"; cat "$W/log"
+        fi
+
+        # The zstd stream of A's NCZ must be exactly A's decrypted sections.
+        ncz_pfs0_open "$NSZ"
+        for line in "${NCZ_ENTRIES[@]}"; do
+            read -r name off size <<< "$line"
+            case "$name" in
+                "$(basename "${A%a}z")")
+                    cnt="$(_ncz_le_int "$(_ncz_read_hex "$NSZ" $(( NCZ_DATA_OFF + off + 0x4000 + 8 )) 8)" 0 8)"
+                    dd if="$NSZ" bs=64K iflag=skip_bytes,count_bytes skip=$(( NCZ_DATA_OFF + off + 0x4010 + cnt * 0x40 )) \
+                       count=$(( size - 0x4010 - cnt * 0x40 )) status=none | zstd -dc > "$R/A.stream"
+                    cat "$W/A0.plain" "$W/A1.plain" | cmp -s - "$R/A.stream" && ok "NCZ stream = decrypted plaintext (standard crypto)" || bad "NCZ stream for A is not the plaintext"
+                    A_NCZ_OFF=$(( NCZ_DATA_OFF + off )); A_NCZ_SIZE="$size"; A_SECT_COUNT="$cnt"
+                    ;;
+                "$(basename "${B%a}z")")
+                    cnt="$(_ncz_le_int "$(_ncz_read_hex "$NSZ" $(( NCZ_DATA_OFF + off + 0x4000 + 8 )) 8)" 0 8)"
+                    [ "$cnt" -eq 4 ] && ok "BKTR split into 2 subsections + tail (4 NCZ sections)" || bad "B has $cnt sections, expected 4"
+                    dd if="$NSZ" bs=64K iflag=skip_bytes,count_bytes skip=$(( NCZ_DATA_OFF + off + 0x4010 + cnt * 0x40 )) \
+                       count=$(( size - 0x4010 - cnt * 0x40 )) status=none | zstd -dc > "$R/B.stream"
+                    # stream starts at 0x4000, i.e. 0x3400 bytes into section 0
+                    { tail -c +$(( 0x3400 + 1 )) "$W/B0.plain"; cat "$W/B1a.plain" "$W/B1b.plain" "$W/B1.table"; } \
+                        | cmp -s - "$R/B.stream" && ok "NCZ stream = decrypted plaintext (titlekey + BKTR + section before 0x4000)" || bad "NCZ stream for B is not the plaintext"
+                    ;;
+            esac
+        done
     fi
 
-    # The zstd stream of A's NCZ must be exactly A's decrypted sections.
-    ncz_pfs0_open "$NSZ"
-    for line in "${NCZ_ENTRIES[@]}"; do
-        read -r name off size <<< "$line"
-        case "$name" in
-            "$(basename "${A%a}z")")
-                cnt="$(_ncz_le_int "$(_ncz_read_hex "$NSZ" $(( NCZ_DATA_OFF + off + 0x4000 + 8 )) 8)" 0 8)"
-                dd if="$NSZ" bs=64K iflag=skip_bytes,count_bytes skip=$(( NCZ_DATA_OFF + off + 0x4010 + cnt * 0x40 )) \
-                   count=$(( size - 0x4010 - cnt * 0x40 )) status=none | zstd -dc > "$W/A.stream"
-                cat "$W/A0.plain" "$W/A1.plain" | cmp -s - "$W/A.stream" && ok "NCZ stream = decrypted plaintext (standard crypto)" || bad "NCZ stream for A is not the plaintext"
-                A_NCZ_OFF=$(( NCZ_DATA_OFF + off )); A_NCZ_SIZE="$size"; A_SECT_COUNT="$cnt"
-                ;;
-            "$(basename "${B%a}z")")
-                cnt="$(_ncz_le_int "$(_ncz_read_hex "$NSZ" $(( NCZ_DATA_OFF + off + 0x4000 + 8 )) 8)" 0 8)"
-                [ "$cnt" -eq 4 ] && ok "BKTR split into 2 subsections + tail (4 NCZ sections)" || bad "B has $cnt sections, expected 4"
-                dd if="$NSZ" bs=64K iflag=skip_bytes,count_bytes skip=$(( NCZ_DATA_OFF + off + 0x4010 + cnt * 0x40 )) \
-                   count=$(( size - 0x4010 - cnt * 0x40 )) status=none | zstd -dc > "$W/B.stream"
-                # stream starts at 0x4000, i.e. 0x3400 bytes into section 0
-                { tail -c +$(( 0x3400 + 1 )) "$W/B0.plain"; cat "$W/B1a.plain" "$W/B1b.plain" "$W/B1.table"; } \
-                    | cmp -s - "$W/B.stream" && ok "NCZ stream = decrypted plaintext (titlekey + BKTR + section before 0x4000)" || bad "NCZ stream for B is not the plaintext"
-                ;;
-        esac
-    done
-fi
+    echo "--- compress without -K (delta fragment dropped)"
+    if run -o "$R/z2" "$NSP"; then
+        ncz_pfs0_open "$R/z2/Test Game [0100ABCD00000000][v0].nsz"
+        names="$(printf '%s\n' "${NCZ_ENTRIES[@]}" | cut -d' ' -f1 | tr '\n' ' ')"
+        [[ "$names" != *"$(basename "$C")"* ]] && ok "delta fragment dropped" || bad "delta fragment still present"
+        [ "${#NCZ_ENTRIES[@]}" -eq 5 ] && ok "other 5 files kept" || bad "expected 5 files, got ${#NCZ_ENTRIES[@]}"
+        if run -D -o "$R/u2" "$R/z2/Test Game [0100ABCD00000000][v0].nsz"; then ok "decompress after drop succeeded (hashes OK)"; else bad "decompress after drop"; cat "$W/log"; fi
+    else
+        bad "compress without -K"; cat "$W/log"
+    fi
 
-echo "--- compress without -K (delta fragment dropped)"
-if run -o "$W/z2" "$NSP"; then
-    ncz_pfs0_open "$W/z2/Test Game [0100ABCD00000000][v0].nsz"
-    names="$(printf '%s\n' "${NCZ_ENTRIES[@]}" | cut -d' ' -f1 | tr '\n' ' ')"
-    [[ "$names" != *"$(basename "$C")"* ]] && ok "delta fragment dropped" || bad "delta fragment still present"
-    [ "${#NCZ_ENTRIES[@]}" -eq 5 ] && ok "other 5 files kept" || bad "expected 5 files, got ${#NCZ_ENTRIES[@]}"
-    if run -D -o "$W/u2" "$W/z2/Test Game [0100ABCD00000000][v0].nsz"; then ok "decompress after drop succeeded (hashes OK)"; else bad "decompress after drop"; cat "$W/log"; fi
+    echo "--- block-compressed NCZ (NCZBLOCK)"
+    if [ -n "${A_NCZ_OFF:-}" ]; then
+        # Rebuild A's NCZ in block mode: 2^14-byte blocks, one forced raw.
+        BLK="$R/blocks"; mkdir "$BLK"
+        split -b 16384 -d -a 4 "$R/A.stream" "$BLK/b"
+        head -c 16384 /dev/urandom > "$BLK/b0003"       # incompressible -> stored raw
+        head -c 16384 "$BLK/b0003" > "$R/raw3"
+        : > "$R/blockdata"; sizes=""; n=0
+        for f in "$BLK"/b*; do
+            zstd -q -19 -c "$f" > "$f.zst"
+            if [ "$(stat -c%s "$f.zst")" -lt "$(stat -c%s "$f")" ]; then cat "$f.zst" >> "$R/blockdata"; s="$(stat -c%s "$f.zst")"
+            else cat "$f" >> "$R/blockdata"; s="$(stat -c%s "$f")"; fi
+            sizes+="$(le "$s" 4)"; n=$((n + 1))
+        done
+        dsize="$(stat -c%s "$R/A.stream")"
+        BNCZ="$R/$(basename "${A%a}z")"
+        {
+            dd if="$NSZ" bs=64K iflag=skip_bytes,count_bytes skip="$A_NCZ_OFF" count=$(( 0x4010 + A_SECT_COUNT * 0x40 )) status=none
+            printf '4e435a424c4f434b0201000e%s%s%s' "$(le "$n" 4)" "$(le "$dsize" 8)" "$sizes" | xxd -r -p
+            cat "$R/blockdata"
+        } > "$BNCZ"
+        # Expected NCA: original A with block 3 of the plaintext replaced, re-encrypted.
+        mkdir "$R/bin"; pfs0_pack "$R/bin/Block.nsz" "$BNCZ"
+        if run -D -o "$R/bout" "$R/bin/Block.nsz" 2>/dev/null; then
+            bad "block NCZ with altered block should fail the hash check"
+        else
+            grep -q "HASH MISMATCH" "$W/log" && ok "block NCZ decoded; altered raw block caught by hash check" || { bad "block NCZ decode error"; cat "$W/log"; }
+        fi
+        # Now with the real block 3 (stored raw) - must reproduce A exactly.
+        rm -f "$R/blockdata"; sizes=""
+        split -b 16384 -d -a 4 "$R/A.stream" "$BLK/c"
+        for f in "$BLK"/c*; do
+            if [ "${f##*/}" = "c0003" ]; then cat "$f" >> "$R/blockdata"; s=16384
+            else zstd -q -19 -c "$f" > "$f.zst"; cat "$f.zst" >> "$R/blockdata"; s="$(stat -c%s "$f.zst")"; fi
+            sizes+="$(le "$s" 4)"
+        done
+        {
+            dd if="$NSZ" bs=64K iflag=skip_bytes,count_bytes skip="$A_NCZ_OFF" count=$(( 0x4010 + A_SECT_COUNT * 0x40 )) status=none
+            printf '4e435a424c4f434b0201000e%s%s%s' "$(le "$n" 4)" "$(le "$dsize" 8)" "$sizes" | xxd -r -p
+            cat "$R/blockdata"
+        } > "$BNCZ"
+        rm -f "$R/bin/Block.nsz"; pfs0_pack "$R/bin/Block.nsz" "$BNCZ"
+        if run -D -o "$R/bout" -w "$R/bin/Block.nsz"; then
+            ncz_pfs0_open "$R/bout/Block.nsp"
+            read -r _ off size <<< "${NCZ_ENTRIES[0]}"
+            dd if="$R/bout/Block.nsp" bs=64K iflag=skip_bytes,count_bytes skip=$(( NCZ_DATA_OFF + off )) count="$size" status=none \
+                | cmp -s - "$A" && ok "block NCZ (incl. a raw-stored block) decompresses to the original NCA" || bad "block NCZ output differs from A"
+        else
+            bad "block NCZ decompress failed"; cat "$W/log"
+        fi
+    fi
+    echo "--- block compression (-B -s 14), round trip"
+    if run -K -B -s 14 -o "$R/zb" "$NSP"; then
+        ncz_pfs0_open "$R/zb/Test Game [0100ABCD00000000][v0].nsz"
+        blk=0
+        for line in "${NCZ_ENTRIES[@]}"; do
+            read -r name off size <<< "$line"
+            [[ "$name" == *.ncz ]] || continue
+            cnt="$(_ncz_le_int "$(_ncz_read_hex "$R/zb/Test Game [0100ABCD00000000][v0].nsz" $(( NCZ_DATA_OFF + off + 0x4008 )) 8)" 0 8)"
+            [ "$(_ncz_read_hex "$R/zb/Test Game [0100ABCD00000000][v0].nsz" $(( NCZ_DATA_OFF + off + 0x4010 + cnt * 0x40 )) 8)" = "4e435a424c4f434b" ] && blk=$((blk + 1))
+        done
+        [ "$blk" -eq 2 ] && ok "both NCZs written in block mode" || bad "expected 2 block NCZs, found $blk"
+        if run -D -o "$R/ub" "$R/zb/Test Game [0100ABCD00000000][v0].nsz" && cmp -s "$NSP" "$R/ub/Test Game [0100ABCD00000000][v0].nsp"; then
+            ok "block-mode round trip is byte-identical"
+        else
+            bad "block-mode round trip differs"; cat "$W/log"
+        fi
+    else
+        bad "block compression failed"; cat "$W/log"
+    fi
+}
+
+if [ -x "$SCRIPT_DIR/bin/smtool" ] && { "$SCRIPT_DIR/bin/smtool" 2>&1 || true; } | grep -q ncz-compress; then
+    suite smtool
 else
-    bad "compress without -K"; cat "$W/log"
+    echo "SKIP: smtool path (bin/smtool missing or built without NCZ support - run make -C src/smtool)"
+fi
+suite pure
+
+if [ -d "$W/smtool" ]; then
+    echo "=== smtool vs pure bash"
+    NAME="Test Game [0100ABCD00000000][v0]"
+    for MODE in smtool pure; do run -K -L -o "$W/$MODE/zl" "$NSP" || { MODE=""; bad "-L compression failed"; cat "$W/log"; }; done
+    MODE=""
+    cmp -s "$W/smtool/zl/$NAME.nsz" "$W/pure/zl/$NAME.nsz" && ok "identical NSZ from both paths (-L long mode)" || bad "NSZs differ between paths (-L)"
+    for d in z z2 zb; do
+        cmp -s "$W/smtool/$d/$NAME.nsz" "$W/pure/$d/$NAME.nsz" \
+            && ok "identical NSZ from both paths ($d)" || bad "NSZs differ between paths ($d)"
+    done
+    MODE=pure;   run -D -o "$W/x1" "$W/smtool/zl/$NAME.nsz"; rc1=$?
+    MODE=smtool; run -D -o "$W/x2" "$W/pure/zb/$NAME.nsz"; rc2=$?
+    MODE=""
+    [ "$rc1" -eq 0 ] && cmp -s "$NSP" "$W/x1/$NAME.nsp" && ok "pure bash decompresses smtool's NSZ" || bad "pure bash on smtool's NSZ"
+    [ "$rc2" -eq 0 ] && cmp -s "$NSP" "$W/x2/$NAME.nsp" && ok "smtool decompresses pure bash's block NSZ" || bad "smtool on pure bash's block NSZ"
 fi
 
-echo "--- block-compressed NCZ (NCZBLOCK)"
-if [ -n "${A_NCZ_OFF:-}" ]; then
-    # Rebuild A's NCZ in block mode: 2^14-byte blocks, one forced raw.
-    BLK="$W/blocks"; mkdir "$BLK"
-    split -b 16384 -d -a 4 "$W/A.stream" "$BLK/b"
-    head -c 16384 /dev/urandom > "$BLK/b0003"       # incompressible -> stored raw
-    head -c 16384 "$BLK/b0003" > "$W/raw3"
-    : > "$W/blockdata"; sizes=""; n=0
-    for f in "$BLK"/b*; do
-        zstd -q -19 -c "$f" > "$f.zst"
-        if [ "$(stat -c%s "$f.zst")" -lt "$(stat -c%s "$f")" ]; then cat "$f.zst" >> "$W/blockdata"; s="$(stat -c%s "$f.zst")"
-        else cat "$f" >> "$W/blockdata"; s="$(stat -c%s "$f")"; fi
-        sizes+="$(le "$s" 4)"; n=$((n + 1))
-    done
-    dsize="$(stat -c%s "$W/A.stream")"
-    BNCZ="$W/$(basename "${A%a}z")"
-    {
-        dd if="$NSZ" bs=64K iflag=skip_bytes,count_bytes skip="$A_NCZ_OFF" count=$(( 0x4010 + A_SECT_COUNT * 0x40 )) status=none
-        printf '4e435a424c4f434b0201000e%s%s%s' "$(le "$n" 4)" "$(le "$dsize" 8)" "$sizes" | xxd -r -p
-        cat "$W/blockdata"
-    } > "$BNCZ"
-    # Expected NCA: original A with block 3 of the plaintext replaced, re-encrypted.
-    mkdir "$W/bin"; pfs0_pack "$W/bin/Block.nsz" "$BNCZ"
-    if run -D -o "$W/bout" "$W/bin/Block.nsz" 2>/dev/null; then
-        bad "block NCZ with altered block should fail the hash check"
-    else
-        grep -q "HASH MISMATCH" "$W/log" && ok "block NCZ decoded; altered raw block caught by hash check" || { bad "block NCZ decode error"; cat "$W/log"; }
-    fi
-    # Now with the real block 3 (stored raw) - must reproduce A exactly.
-    rm -f "$W/blockdata"; sizes=""
-    split -b 16384 -d -a 4 "$W/A.stream" "$BLK/c"
-    for f in "$BLK"/c*; do
-        if [ "${f##*/}" = "c0003" ]; then cat "$f" >> "$W/blockdata"; s=16384
-        else zstd -q -19 -c "$f" > "$f.zst"; cat "$f.zst" >> "$W/blockdata"; s="$(stat -c%s "$f.zst")"; fi
-        sizes+="$(le "$s" 4)"
-    done
-    {
-        dd if="$NSZ" bs=64K iflag=skip_bytes,count_bytes skip="$A_NCZ_OFF" count=$(( 0x4010 + A_SECT_COUNT * 0x40 )) status=none
-        printf '4e435a424c4f434b0201000e%s%s%s' "$(le "$n" 4)" "$(le "$dsize" 8)" "$sizes" | xxd -r -p
-        cat "$W/blockdata"
-    } > "$BNCZ"
-    rm -f "$W/bin/Block.nsz"; pfs0_pack "$W/bin/Block.nsz" "$BNCZ"
-    if run -D -o "$W/bout" -w "$W/bin/Block.nsz"; then
-        ncz_pfs0_open "$W/bout/Block.nsp"
-        read -r _ off size <<< "${NCZ_ENTRIES[0]}"
-        dd if="$W/bout/Block.nsp" bs=64K iflag=skip_bytes,count_bytes skip=$(( NCZ_DATA_OFF + off )) count="$size" status=none \
-            | cmp -s - "$A" && ok "block NCZ (incl. a raw-stored block) decompresses to the original NCA" || bad "block NCZ output differs from A"
-    else
-        bad "block NCZ decompress failed"; cat "$W/log"
-    fi
-fi
 
 echo
 echo "$PASS passed, $FAIL failed"

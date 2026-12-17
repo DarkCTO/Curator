@@ -12,6 +12,13 @@
  * Decrypts the full 0xC00-byte header (6 XTS sectors) into out. Returns
  * 0 on success, nonzero (with a message on stderr) on failure. */
 int nca_decrypt_header(const char *nca_path, const char *keys_path, unsigned char *out);
+#include <stdint.h>
+int nca_decrypt_header_at(const char *nca_path, uint64_t offset, const char *keys_path, unsigned char *out);
+
+/* Key derivation (nca_content.c). */
+int nca_crypto_type(const unsigned char *header);
+int nca_content_key_standard(const unsigned char *header, const char *keys_path, unsigned char out_key[16]);
+int nca_content_key_titlekey(const unsigned char titlekey[16], int gen, const char *keys_path, unsigned char out_key[16]);
 
 /* nca_encrypt_header <header[NCA_HEADER_SIZE]> <keys_path> <out[NCA_HEADER_SIZE]>
  * Encrypts a complete, freshly-assembled 0xC00-byte NCA header (6 XTS

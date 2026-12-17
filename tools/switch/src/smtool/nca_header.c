@@ -21,6 +21,7 @@
 #include "nca_common.h"
 
 #include <stdio.h>
+#include <sys/types.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -97,12 +98,24 @@ static int load_header_key(const char *keys_path, unsigned char key1[16], unsign
 }
 
 int nca_decrypt_header(const char *nca_path, const char *keys_path, unsigned char *out) {
+    return nca_decrypt_header_at(nca_path, 0, keys_path, out);
+}
+
+/* nca_decrypt_header_at - same as nca_decrypt_header, for an NCA stored
+ * at <offset> inside a container (an NSP/NSZ's PFS0 data region), so
+ * callers like the NCZ code can read NCAs in place without extracting. */
+int nca_decrypt_header_at(const char *nca_path, uint64_t offset, const char *keys_path, unsigned char *out) {
     unsigned char key1[16], key2[16];
     if (load_header_key(keys_path, key1, key2) != 0) return 1;
 
     FILE *f = fopen(nca_path, "rb");
     if (!f) {
         fprintf(stderr, "could not open %s\n", nca_path);
+        return 1;
+    }
+    if (fseeko(f, (off_t)offset, SEEK_SET) != 0) {
+        fprintf(stderr, "could not seek to %llu in %s\n", (unsigned long long)offset, nca_path);
+        fclose(f);
         return 1;
     }
     unsigned char ciphertext[NCA_HEADER_SIZE];

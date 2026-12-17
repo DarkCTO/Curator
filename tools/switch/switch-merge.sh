@@ -605,7 +605,7 @@ OUT_DIR="$SCRIPT_DIR/merged"
 INPUTS=()
 
 usage() {
-    echo "Usage: $0 [-o <output_dir>] [-k keys.dat] [--pure] [--list] [<nsp-or-xci-or-dir> ...]" >&2
+    echo "Usage: $0 [-o <output_dir>] [-k keys.dat] [--pure|--pure-bash] [--list] [<nsp-or-xci-or-dir> ...]" >&2
     echo "  --list  classify inputs and print the merge plan (one 'PLAN<TAB>type<TAB>base_id<TAB>version<TAB>source' line per title) without merging" >&2
     exit 1
 }
@@ -621,7 +621,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         -o) OUT_DIR="$2"; shift 2 ;;
         -k) KEYS="$2"; shift 2 ;;
-        --pure) PURE=1; shift ;;
+        --pure|--pure-bash) PURE=1; shift ;;
         --list) LIST_ONLY=1; shift ;;
         -*) usage ;;
         *) INPUTS+=("$1"); shift ;;

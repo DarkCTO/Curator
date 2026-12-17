@@ -7,18 +7,29 @@
 > build them from source (see "Requirements" in README.md); the hactool
 > patch is still in `bin/patches/`.
 >
-> **switch-compress.sh** (Curator addition): compresses NSP→NSZ and
-> XCI→XCZ, or decompresses with `-D`, one output per input. By default it
-> wraps [nsz](https://github.com/nicoboss/nsz), which must be installed
-> (Arch: `pacman -S nsz`). `--pure-bash` (alias `--pure`) uses this tool's
-> own implementation in `lib/ncz.sh` instead: bash, dd, xxd, openssl and the
-> `zstd` CLI, with no Python or nsz. It's much slower, the same trade-off as
-> switch-merge's `--pure`. It writes nsz-compatible solid NSZs and reads both
-> solid and block NSZs, but handles NSP/NSZ only, not XCI/XCZ. Options follow
-> nsz: `-l` level (default 18), `-L` long mode, `-K` keep delta fragments
-> (dropped by default, like nsz), `-V` verify, `-w` overwrite, `-t` threads,
-> `-o` output dir, `-k` keys. `tests/ncz_roundtrip.sh` tests the pure-bash
-> path end to end on a synthetic NSP built at runtime (needs your keys).
+> **switch-compress.sh** (Curator addition): compresses NSP→NSZ, or
+> decompresses NSZ→NSP with `-D`, one output per input. It's inspired by
+> [nsz](https://github.com/nicoboss/nsz) the way switch-merge is inspired by
+> NSC_Builder: nsz's NSZ/NCZ format and behaviour are reimplemented from
+> scratch, and nsz itself is never used or needed. The NSZs it writes are
+> standard, and it reads any standard NSZ, solid or block. It has the same
+> two implementations as switch-merge:
+> - **Default:** new `bin/smtool` subcommands (`src/smtool/ncz.c`:
+>   `ncz-nca-info`, `ncz-sections`, `ncz-compress`, `ncz-decompress`).
+>   Building smtool now also needs the zstd development headers (`libzstd`)
+>   alongside OpenSSL's.
+> - **`--pure-bash` (alias `--pure`):** `lib/ncz.sh`, which uses bash, dd,
+>   xxd, openssl and the `zstd` CLI.
+>
+> Both write byte-identical NSZs. Options: `-l` level (default 18), `-B`
+> block mode with `-s` block-size exponent (default 20), `-L` long mode,
+> `-K` keep delta fragments (dropped by default, as nsz does), `-V` verify,
+> `-w` overwrite, `-t` threads (default: all cores), `-o` output dir, `-k`
+> keys. XCI/XCZ isn't supported yet; switch-merge can turn an XCI into an
+> NSP first. `tests/ncz_roundtrip.sh` builds a synthetic encrypted NSP at
+> runtime (needs your keys) and checks both paths end to end, including
+> that they produce identical files and can each decompress the other's.
+> switch-merge.sh also accepts `--pure-bash` as an alias for `--pure`.
 >
 > **Test fixtures:** only the synthetic BKTR fixtures are in git. The ones
 > taken from real games (cnmt, NACP, Control NCA/RomFs, ticket, headers)
