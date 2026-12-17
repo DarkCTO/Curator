@@ -27,6 +27,7 @@
 # No-Intro list in use.
 ROMSET_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROMZIP="$ROMSET_DIR/romzip.pl"
+source "$ROMSET_DIR/progress.sh"
 RS_PC_LIST_URL="${CURATOR_PC_LIST_URL:-https://github.com/dantob/auto-datfile-generator/releases/latest/download/no-intro_parent-clone.xml}"
 RS_PC_ZIP_URL="${CURATOR_PC_ZIP_URL:-https://github.com/dantob/auto-datfile-generator/releases/latest/download/no-intro_parent-clone.zip}"
 RS_PC_DAT="$RS_DATA/$RS_PREFIX-pc.dat"
@@ -104,7 +105,9 @@ romset_compress() {
     "$RS_SCAN" --tsv "$@" > "$rows"
     declare -A count=()
     while IFS=$'\x1f' read -r f inner _; do [ -n "$inner" ] && [ "$f" != ERROR ] && count[$f]=$(( ${count[$f]:-0} + 1 )); done < <(tr '\t' '\037' < "$rows")
+    local pi=0 pt; pt="$(wc -l < "$rows")"
     while IFS=$'\x1f' read -r f inner size crc dcrc fmt x status game rname; do
+        pi=$((pi + 1)); progress "$pi" "$pt" "$([ "$dry" -eq 1 ] && echo looking at || echo zipping)" "$(basename "$f")"
         [ "$f" = ERROR ] && { echo "! $inner"; rc=1; continue; }
         dir="$(dirname "$f")"
         # the ROM's name in the zip: No-Intro's for a verified dump
@@ -157,7 +160,7 @@ romset_compress() {
         else echo "  zipped: $(basename "$f") -> $(basename "$zip") ($(rs_style_label "$style")$note)"; fi
         n=$((n + 1))
     done < <(tr '\t' '\037' < "$rows")
-    rm -f "$rows"
+    rm -f "$rows"; progress_done
     echo "$([ "$dry" -eq 1 ] && echo "Would zip" || echo "Zipped") $n; $same already as No-Intro sets have them; skipped $skipped."
     return "$rc"
 }
@@ -177,7 +180,9 @@ romset_check() {
     "$RS_SCAN" --tsv "$@" > "$rows"
     declare -A count=()
     while IFS=$'\x1f' read -r f inner _; do [ -n "$inner" ] && [ "$f" != ERROR ] && count[$f]=$(( ${count[$f]:-0} + 1 )); done < <(tr '\t' '\037' < "$rows")
+    local pi=0 pt; pt="$(wc -l < "$rows")"
     while IFS=$'\x1f' read -r f inner size crc dcrc fmt x status game rname; do
+        pi=$((pi + 1)); progress "$pi" "$pt" "checking" "$(basename "$f")"
         [ "$f" = ERROR ] && { echo "  ! $inner"; continue; }
         issues=()
         if [ -n "$inner" ]; then
@@ -200,7 +205,7 @@ romset_check() {
             *)        echo "  unknown:  $(basename "$f") (not in the No-Intro list$([ "${#issues[@]}" -gt 0 ] && echo "; ${issues[*]}"))"; unk=$((unk + 1)) ;;
         esac
     done < <(tr '\t' '\037' < "$rows")
-    rm -rf "$rows" "$tmp"
+    rm -rf "$rows" "$tmp"; progress_done
     echo "$ok as a clean No-Intro set has them, $fix to fix (Compress), $bad not matching No-Intro, $unk not in No-Intro."
     [ "$bad" -eq 0 ]
 }
@@ -219,7 +224,9 @@ romset_decompress() {
     "$RS_SCAN" --tsv "$@" > "$rows"
     declare -A count=()
     while IFS=$'\x1f' read -r f inner _; do [ -n "$inner" ] && [ "$f" != ERROR ] && count[$f]=$(( ${count[$f]:-0} + 1 )); done < <(tr '\t' '\037' < "$rows")
+    local pi=0 pt; pt="$(wc -l < "$rows")"
     while IFS=$'\x1f' read -r f inner size crc rest; do
+        pi=$((pi + 1)); progress "$pi" "$pt" "$([ "$dry" -eq 1 ] && echo looking at || echo unzipping)" "$(basename "$f")"
         [ "$f" = ERROR ] && { echo "! $inner"; rc=1; continue; }
         [ -n "$inner" ] || continue
         case "${f,,}" in *.zip) ;; *) echo "  skip (only zips): $(basename "$f")"; skipped=$((skipped + 1)); continue ;; esac
@@ -237,7 +244,7 @@ romset_decompress() {
         rm -rf "$tmp"; touch -r "$f" "$out"; rm -f -- "$f"
         echo "  unzipped: $(basename "$f") -> $(basename "$out")${extra:+ (left out: $extra)}"; n=$((n + 1))
     done < <(tr '\t' '\037' < "$rows")
-    rm -f "$rows"
+    rm -f "$rows"; progress_done
     echo "$([ "$dry" -eq 1 ] && echo "Would unzip" || echo "Unzipped") $n zip(s); skipped $skipped."
     return "$rc"
 }
@@ -335,7 +342,9 @@ romset_group() {
         rs_titles "$rows.scan" | awk -F'\t' -v d="$d" '{ x = $1; sub(/\/[^\/]*$/, "", x) } x == d' > "$rows"
         declare -A cnt=()
         while IFS=$'\t' read -r f t; do cnt[$t]=$(( ${cnt[$t]:-0} + 1 )); done < "$rows"
+        local pi=0 pt; pt="$(wc -l < "$rows")"
         while IFS=$'\t' read -r f t; do
+            pi=$((pi + 1)); progress "$pi" "$pt" "$([ "$dry" -eq 1 ] && echo looking at || echo moving)" "$(basename "$f")"
             [ "$all" -eq 1 ] || [ "${cnt[$t]}" -ge 2 ] || continue
             if [ -e "$d/$t/$(basename "$f")" ]; then echo "  skip (\"$t/$(basename "$f")\" exists): $(basename "$f")"; skipped=$((skipped + 1)); continue; fi
             if [ "$dry" -eq 1 ]; then echo "  would move: $(basename "$f") -> $t/"; n=$((n + 1)); continue; fi
@@ -344,7 +353,7 @@ romset_group() {
         done < <(sort -t$'\t' -k2,2 -k1,1 "$rows")
         unset cnt
     done
-    rm -f "$rows" "$rows.scan"
+    rm -f "$rows" "$rows.scan"; progress_done
     echo "$([ "$dry" -eq 1 ] && echo "Would move" || echo "Moved") $n file(s); skipped $skipped."
     return "$rc"
 }
@@ -364,9 +373,11 @@ romset_ungroup() {
     for d in "$@"; do
         [ -d "$d" ] || { echo "Not a folder: $d" >&2; rc=1; continue; }
         d="${d%/}"
+        local gt gi=0; gt=$(( $(find "$d" -mindepth 1 -maxdepth 1 -type d ! -name '.*' | wc -l) + 1 ))
         { printf '%s\n' "$d"; find "$d" -mindepth 1 -maxdepth 1 -type d ! -name '.*' | LC_ALL=C sort; } | while IFS= read -r g; do
+            gi=$((gi + 1)); progress "$gi" "$gt" "folders" "$(basename "$g")"
             [ -n "$(find "$g" -mindepth 1 -maxdepth 1 -type d 2>/dev/null)" ] && continue   # game folders have no subfolders
-            "$RS_SCAN" --tsv --shallow "$g" > "$rows.scan" 2>/dev/null
+            CURATOR_PROGRESS= "$RS_SCAN" --tsv --shallow "$g" > "$rows.scan" 2>/dev/null
             [ -s "$rows.scan" ] || continue
             rs_titles "$rows.scan" > "$rows"
             # every ROM in it known, and all of this folder's game

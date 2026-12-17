@@ -32,6 +32,7 @@ set -uo pipefail
 export LC_ALL=C
 NES_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 source "$NES_DIR/lib/nes.sh"
+source "$NES_DIR/lib/progress.sh"
 
 OUT=list; DEPTH=()
 INPUTS=()
@@ -104,7 +105,10 @@ rom_row() {   # rom_row <path> <inner> <size> <crc>
     printf 'ROW\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\n' "$f" "$inner" "$size" "$crc" "$dcrc" "$fmt" "$mapper" "$status" "$game" "$rname"
 }
 
-while IFS= read -r -d '' f; do
+mapfile -d '' -t ALL < <(files)
+NALL=${#ALL[@]}; I=0
+for f in "${ALL[@]+"${ALL[@]}"}"; do
+    I=$((I + 1)); progress "$I" "$NALL" "reading" "$(basename "$f")"
     if [[ "$f" == "ERROR: "* ]]; then printf 'ERR\037%s\n' "${f#ERROR: }"; continue; fi
     n=0
     while IFS=$'\x1f' read -r inner size crc; do
@@ -118,7 +122,8 @@ while IFS= read -r -d '' f; do
             *) printf 'ERR\037%s\n' "Can't read $f" ;;
         esac
     fi
-done < <(files) > "$TMP/rows"
+done > "$TMP/rows"
+progress_done
 
 if [ "$OUT" = tsv ]; then
     awk -F'\037' '$1 == "ROW" { sub(/^ROW\037/, ""); gsub(/\037/, "\t"); print } $1 == "ERR" { print "ERROR\t" $2 }' "$TMP/rows"

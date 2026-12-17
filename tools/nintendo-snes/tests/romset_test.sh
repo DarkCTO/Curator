@@ -201,6 +201,27 @@ check "all three versions carry the game's title" [ "$(grep -c "^GROUP.*"$'\t'"H
 check "a game on its own carries its own" grep -q "^GROUP.*Solo (USA)"$'\t'".*"$'\t'"Solo\$" "$W/cur"
 check "an unknown ROM has no title" [ "$(grep '^GROUP' "$W/cur" | grep Homebrew | awk -F'\t' '{ print NF }')" -eq 4 ]
 
+echo "== progress (what the menus show while a job runs)"
+# a mv on PATH keeps every update; the jobs write it as .part, then mv it
+mkdir -p "$W/bin"
+cat > "$W/bin/mv" <<EOF
+#!/bin/bash
+case "\${@: -1}" in *.prog) cat "\${@: -2:1}" >> "$W/seen" ;; esac
+exec /usr/bin/mv "\$@"
+EOF
+chmod +x "$W/bin/mv"
+prog() { rm -f "$W/seen"; PATH="$W/bin:$PATH" CURATOR_PROGRESS="$W/p.prog" "$@" > "$W/pout" 2>&1; }
+prog bash "$T/$P-group.sh" -n --all "$G"
+check "group reports reading n/N, then each move" grep -q "^1"$'\t'"[0-9]*"$'\t'"reading" "$W/seen" && grep -q $'\t'"looking at"$'\t' "$W/seen"
+check "the last update is n = N" awk -F'\t' 'END { exit !($1 == $2) }' "$W/seen"
+check "the progress file is gone afterwards" [ ! -e "$W/p.prog" ] && [ ! -e "$W/p.prog.part" ]
+prog bash "$T/$P-compress.sh" --check "$G"
+check "zip check reports checking n/N" grep -q $'\t'"checking"$'\t' "$W/seen"
+prog bash "$T/$P-ungroup.sh" -n "$G"
+check "ungroup reports folders n/N" grep -q $'\t'"folders"$'\t' "$W/seen"
+bash "$T/$P-compress.sh" --check "$G" > "$W/pout" 2> "$W/perr"
+check "without a menu or terminal, no progress anywhere" [ ! -s "$W/perr" ] && not grep -q reading "$W/pout"
+
 echo
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

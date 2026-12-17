@@ -99,7 +99,7 @@ first (at most every 10 minutes). It's kept next to the No-Intro list.
 | `snes-group.sh` | Puts the versions of each game (No-Intro's Parent/Clone list) into one folder (`-n`, `--all`). |
 | `snes-ungroup.sh` | Moves them back out (`-n`). |
 | `snes-dat.sh` | The No-Intro list: `update` (only downloads a changed list; `--auto` is what the other scripts run first), `status`, `import <file>`, `pc` (the Parent/Clone list). |
-| `tui.sh` | The menu: Setup (games folder, No-Intro list, logs), Browse (games by title; check and rename each), Verify (report for the whole folder), Rename (preview, then rename), Compress, Decompress, Group, Ungroup (each previewed first). Logs are saved in `tools/nintendo-snes/logs/`. |
+| `tui.sh` | The menu: Setup (games folder, No-Intro list, logs), Browse (games by title; check and rename each), Verify (report for the whole folder), Rename (preview, then rename), Compress, Decompress, Group, Ungroup (each previewed first). Long jobs show how far along they are (a progress bar for previews and Browse, the bottom line of the screen while a job runs: "zipping 120/1000: <file>"). Logs are saved in `tools/nintendo-snes/logs/`. |
 
 ## In Curator and ES-DE
 

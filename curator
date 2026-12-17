@@ -130,11 +130,15 @@ games_scan() {
     G_TOOL=(); G_TNAME=(); G_ID=(); G_NAME=(); G_SUM=(); G_TITLE=(); G_FILES=(); G_ERRORS=()
     G_GEN=$((G_GEN + 1))
     TUI_BACKTITLE="Curator > Games"
-    tui_info "Scanning $(tui_tilde "$GAMES_DIR") and its subfolders
-
-Every tool that knows games reads the files it understands. This takes a moment per file."
-    while IFS=$'\t' read -r dir tname; do
-        bash "$CURATOR_ROOT/tools/$dir/tui.sh" --scan "$GAMES_DIR" > "$tmp/$dir" 2> "$tmp/$dir.err" \
+    local -a tools=(); local pid k=0
+    mapfile -t tools < <(discover_game_tools)
+    for line in "${tools[@]+"${tools[@]}"}"; do
+        IFS=$'\t' read -r dir tname <<< "$line"
+        k=$((k + 1))
+        # the tool reports "reading n/N" to the file; the gauge shows it
+        CURATOR_PROGRESS="$tmp/progress" bash "$CURATOR_ROOT/tools/$dir/tui.sh" --scan "$GAMES_DIR" > "$tmp/$dir" 2> "$tmp/$dir.err" &
+        pid=$!
+        tui_gauge_wait "$pid" "$tmp/progress" "Scanning games ($k/${#tools[@]}): $tname" "Every tool that knows games reads the files it understands in $(tui_tilde "$GAMES_DIR")." \
             || G_ERRORS+=("$tname: the scan failed: $(tail -n1 "$tmp/$dir.err")")
         while IFS=$'\t' read -r kind a b c; do
             case "$kind" in
@@ -146,7 +150,7 @@ Every tool that knows games reads the files it understands. This takes a moment 
                 ERROR) G_ERRORS+=("$tname: $a") ;;
             esac
         done < "$tmp/$dir"
-    done < <(discover_game_tools)
+    done
     if [ -f "$tmp/groups" ]; then
         while IFS=$'\t' read -r _ dir tname a b c title; do
             G_TOOL[n]="$dir"; G_TNAME[n]="$tname"; G_ID[n]="$a"; G_NAME[n]="$b"; G_SUM[n]="$c"; G_TITLE[n]="$title"

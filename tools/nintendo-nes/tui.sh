@@ -102,8 +102,11 @@ run_job() {   # run_job <title> <log name> <command...>
     log="$LOG_DIR/$name-$(date +%Y%m%d-%H%M%S).log"
     clear
     printf '%s > %s\nLog: %s\n\n' "$TUI_BACKTITLE" "$title" "$log"
-    "$@" 2>&1 | tee "$log"
+    local prog; prog="$(mktemp)"; rm -f "$prog"
+    tui_status_start "$prog" "$title:"
+    CURATOR_PROGRESS="$prog" "$@" 2>&1 | tee "$log"
     rc=${PIPESTATUS[0]}
+    tui_status_stop; rm -f "$prog" "$prog.part"
     tui_pause "Finished (exit status $rc). Press Enter for the summary..."
     tui_yesno "$title result" "$(log_summary "$log")
 
@@ -113,10 +116,7 @@ Log: $(tui_tilde "$log")" "View log" "Close" && tui_textfile "$(basename "$log")
 show_preview() {   # show_preview <title> <command...>
     local title="$1" tmp; shift
     tmp="$(mktemp)"
-    tui_info "$title
-
-Working it out - nothing is changed..."
-    "$@" > "$tmp" 2>&1
+    tui_run_gauge "$title" "Working it out - nothing is changed..." "$tmp" "$@"
     [ -s "$tmp" ] || echo "(no output)" > "$tmp"
     tui_textfile "$title" "$tmp"
     rm -f "$tmp"
@@ -182,9 +182,8 @@ browse_screen() {
     need_games_dir || return
     g="$(games_dir)"
     while true; do
-        tui_info "Reading the NES games in $(tui_tilde "$g")..."
         tmp="$(mktemp)"
-        "$SCAN_SH" --curator "$g" > "$tmp" 2>/dev/null
+        tui_run_gauge "Browse" "Reading the NES games in $(tui_tilde "$g")..." "$tmp" "$SCAN_SH" --curator "$g"
         local -a ids=() names=() sums=() items=()
         declare -A FILES=()
         while IFS=$'\t' read -r kind a b c; do

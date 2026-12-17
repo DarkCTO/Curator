@@ -209,3 +209,72 @@ tui_game_pick() {
     [[ "$1" == @* ]] && [ -n "${CURATOR_GAME_PICK:-}" ] || return 1
     printf '%s\n' "$1" > "$CURATOR_GAME_PICK"
 }
+
+# ---------------------------------------------------------------- progress
+# Jobs report progress (lib/progress.sh in the tools) to the file named by
+# CURATOR_PROGRESS: "n<TAB>total<TAB>what<TAB>item".
+
+# tui_progress_text <file> - "reading 120/1000 files: Game.zip" (empty if none)
+tui_progress_text() {
+    local n t what item
+    [ -s "$1" ] || return 0
+    IFS=$'\t' read -r n t what item < "$1" 2>/dev/null || return 0
+    [[ "$n" =~ ^[0-9]+$ && "$t" =~ ^[0-9]+$ ]] || return 0
+    printf '%s %s/%s%s' "$what" "$n" "$t" "${item:+: $item}"
+}
+
+# tui_gauge_wait <pid> <file> <title> <text> - a progress bar until the
+# process ends, from the progress it writes to <file>
+tui_gauge_wait() {
+    local pid="$1" file="$2" title="$3" text="$4" n t what item pct line
+    _tui_dims
+    while kill -0 "$pid" 2>/dev/null; do
+        pct=0; line="Working..."
+        if [ -s "$file" ] && IFS=$'\t' read -r n t what item < "$file" 2>/dev/null && [[ "$n" =~ ^[0-9]+$ && "$t" =~ ^[1-9][0-9]*$ ]]; then
+            pct=$(( n * 100 / t )); [ "$pct" -gt 100 ] && pct=100
+            line="$what $n/$t"; [ -n "$item" ] && line+=$'\n'"${item:0:$(( TUI_W - 8 ))}"
+        fi
+        printf 'XXX\n%s\n%s\n\n%s\nXXX\n' "$pct" "$text" "$line"
+        sleep 0.3
+    done | whiptail --backtitle "$TUI_BACKTITLE" --title "$title" --gauge "$text" 10 "$TUI_W" 0
+    wait "$pid" 2>/dev/null
+}
+
+# tui_run_gauge <title> <text> <out> <command...> - runs the command with
+# its output (stdout and stderr) in <out>, showing a progress bar from the
+# progress it reports (CURATOR_PROGRESS); returns its exit status
+tui_run_gauge() {
+    local title="$1" text="$2" out="$3" prog pid rc; shift 3
+    prog="$(mktemp)"; rm -f "$prog"
+    CURATOR_PROGRESS="$prog" "$@" > "$out" 2>&1 &
+    pid=$!
+    tui_gauge_wait "$pid" "$prog" "$title" "$text"; rc=$?
+    rm -f "$prog" "$prog.part"
+    return "$rc"
+}
+
+# tui_status_start <file> <label> - keeps the bottom line of the terminal
+# for the progress of a job whose output scrolls above it (call right
+# after clear); tui_status_stop gives the line back.
+TUI_STATUS_PID=""
+tui_status_start() {
+    local file="$1" label="$2" lines
+    lines="$(tput lines 2>/dev/null || echo 24)"
+    [ -t 1 ] && [ "$lines" -gt 5 ] || return 0
+    printf '\033[1;%dr\033[H' $(( lines - 1 )) > /dev/tty
+    (
+        while sleep 0.5; do
+            local p cols; p=" $label  $(tui_progress_text "$file") "
+            cols="$(tput cols 2>/dev/null || echo 80)"; p="${p:0:$(( cols - 1 ))}"
+            printf '\0337\033[%d;1H\033[2K\033[7m%s\033[0m\0338' "$lines" "$p" > /dev/tty
+        done
+    ) &
+    TUI_STATUS_PID=$!
+}
+tui_status_stop() {
+    local lines
+    [ -n "$TUI_STATUS_PID" ] || return 0
+    kill "$TUI_STATUS_PID" 2>/dev/null; wait "$TUI_STATUS_PID" 2>/dev/null; TUI_STATUS_PID=""
+    lines="$(tput lines 2>/dev/null || echo 24)"
+    printf '\0337\033[%d;1H\033[2K\033[r\0338' "$lines" > /dev/tty   # (resetting the region homes the cursor)
+}
