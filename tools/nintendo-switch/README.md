@@ -177,6 +177,31 @@
 > becomes ` -`). `-n` is a dry run. Ungroup reads no files and needs no
 > keys.
 >
+> **switch-bundle.sh** (Curator addition): makes each game one executable
+> file for Linux, like [nes-bundler](https://github.com/tedsteen/nes-bundler)
+> does for NES games: `Mario Kart 8 Deluxe [0100152000022000][4.0.1][1].AppImage`
+> starts the game full screen with a double click. It isn't a native port:
+> a Switch game is built for the console's CPU and system, so the bundle
+> carries an emulator. Inside the AppImage (a SquashFS image written from
+> scratch by `lib/squashfs.sh`, all uncompressed so building it is a plain
+> copy) are the game (base, update and DLC merged with switch-merge, in the
+> cache, removed afterwards unless `--keep`), your Eden AppImage (found
+> where ES-DE looks, or `--emulator`), your `prod.keys`/`title.keys`, and a
+> start script. Saves, settings and shader caches go in a
+> `<bundle>.data` folder next to it (the emulator's XDG folders point
+> there), so moving both moves your progress; the keys are copied there on
+> start. The AppImage runtime is [uruntime](https://github.com/VHSgunzo/uruntime)'s
+> SquashFS build, downloaded once and checked against the SHA-256 GitHub
+> publishes (Eden's own runtime reads only DwarFS images). A bundle made
+> from the same files, emulator and keys is left alone on the next run;
+> `-n` is a dry run. **A bundle holds your console keys and the game: it's
+> for your own use; never share it.** Tested on Mario Kart 8 Deluxe (base,
+> update, DLC: 12 GB, about 3 minutes, starts and plays); `tests/check_test.sh`
+> builds bundles from the synthetic game with a fake emulator, checks the
+> contents and modes, and runs one to check the arguments, the data folder
+> and the keys copy (it needs the runtime downloaded once, or
+> `SWITCH_BUNDLE_TEST_RUNTIME`).
+>
 > `tests/check_test.sh` builds a synthetic library at runtime (a game with
 > a Program NCA and a Control NCA holding a NACP, its update and DLC, a
 > merged file, a second game missing a content, a two-game file, an XCI),
@@ -205,7 +230,7 @@
 >   with hash verification, its components one by one, and compress /
 >   decompress / decrypt / encrypt / split.
 > - **Merge, Split, Compress, Decompress, Decrypt, Encrypt, Group,
->   Ungroup**: one screen per batch job. Each uses the games folder unless
+>   Ungroup, Bundle**: one screen per batch job. Each uses the games folder unless
 >   given its own input (and output) folder, keeps its own options
 >   (compression level, solid/block, keep, verify; decrypt format and
 >   verify; encrypt's guessing for other tools' files), and has a

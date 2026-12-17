@@ -66,6 +66,7 @@ ENCRYPT_SH="$SWITCH_DIR/switch-encrypt.sh"
 GROUP_SH="$SWITCH_DIR/switch-group.sh"
 UNGROUP_SH="$SWITCH_DIR/switch-ungroup.sh"
 SCAN_SH="$SWITCH_DIR/switch-scan.sh"
+BUNDLE_SH="$SWITCH_DIR/switch-bundle.sh"
 CHECK_SH="$SWITCH_DIR/switch-check.sh"
 SMTOOL="$SWITCH_DIR/bin/smtool"
 LOG_DIR="$SWITCH_DIR/logs"
@@ -88,6 +89,7 @@ CRYPT_IN="";    CRYPT_OUT="";    X_COMPAT=0; X_VERIFY=1
 ENCRYPT_IN="";  ENCRYPT_OUT="";  E_COMPAT=0
 GROUP_DIR=""
 UNGROUP_DIR=""
+BUNDLE_IN="";   BUNDLE_OUT="";   BUNDLE_EMU=""
 
 # Plain KEY=value lines, never sourced; only known keys are accepted.
 # INPUT_DIR / OUTPUT_DIR are read from older configs (games folder and
@@ -123,6 +125,9 @@ load_settings() {
             E_COMPAT)     [ "$value" = 1 ] && E_COMPAT=1 || E_COMPAT=0 ;;
             GROUP_DIR)    GROUP_DIR="$value" ;;
             UNGROUP_DIR)  UNGROUP_DIR="$value" ;;
+            BUNDLE_IN)    BUNDLE_IN="$value" ;;
+            BUNDLE_OUT)   BUNDLE_OUT="$value" ;;
+            BUNDLE_EMU)   BUNDLE_EMU="$value" ;;
         esac
     done < "$CONF"
 }
@@ -138,6 +143,7 @@ save_settings() {
         printf 'CRYPT_IN=%s\nCRYPT_OUT=%s\nX_COMPAT=%s\nX_VERIFY=%s\n' "$CRYPT_IN" "$CRYPT_OUT" "$X_COMPAT" "$X_VERIFY"
         printf 'ENCRYPT_IN=%s\nENCRYPT_OUT=%s\nE_COMPAT=%s\n' "$ENCRYPT_IN" "$ENCRYPT_OUT" "$E_COMPAT"
         printf 'GROUP_DIR=%s\nUNGROUP_DIR=%s\n' "$GROUP_DIR" "$UNGROUP_DIR"
+        printf 'BUNDLE_IN=%s\nBUNDLE_OUT=%s\nBUNDLE_EMU=%s\n' "$BUNDLE_IN" "$BUNDLE_OUT" "$BUNDLE_EMU"
     } > "$CONF"
 }
 
@@ -529,6 +535,57 @@ Mode:    $(mode_label)
 Merged files are about as large as all of a game's inputs combined. Preview shows exactly what will be merged." "Merge" || continue
                     job_args
                     run_job "Merge" merge "$MERGE_SH" -o "$out" "${JOB_ARGS[@]}" "$in"
+                fi ;;
+        esac
+    done
+}
+
+# ---------------------------------------------------------------- Bundle
+
+bundle_emu_args() {   # BEMU: --emulator <file> when one is set
+    BEMU=(); [ -n "$BUNDLE_EMU" ] && BEMU=(--emulator "${BUNDLE_EMU/#\~/$HOME}")
+}
+
+bundle_screen() {
+    local choice in out n emu
+    while true; do
+        in="$(job_in "$BUNDLE_IN")"; out="$(job_out "$BUNDLE_OUT" "$in" bundles)"
+        n=0; [ -n "$in" ] && [ -d "$in" ] && n="$(count_ext "$in" nsp xci)"
+        emu="$(show_path "$BUNDLE_EMU" "found where ES-DE looks: ~/Applications/Eden*.AppImage")"
+        choice="$(tui_menu "Bundle" "Makes each game one executable file for Linux (an AppImage), like nes-bundler: the game (base, update and DLC merged), the Eden emulator and your keys, started full screen with a double click. Saves and settings go in a \"<bundle>.data\" folder next to it.
+A bundle holds your console keys and the game: it's for your own use. Never share it.
+Mode: $(mode_label)" \
+            "input"    "Folder:   $(in_label "$BUNDLE_IN")" \
+            "output"   "Output:   $(show_path "$BUNDLE_OUT" "bundles/ inside the folder")" \
+            "emulator" "Emulator: $emu" \
+            "preview"  ">> Preview: what will be made (nothing is changed)" \
+            "run"      ">> Bundle the games in $n file(s)" \
+            "logs"     "   Logs of past bundles")" || return
+        case "$choice" in
+            input)  pick_job_dir BUNDLE_IN "Folder of games to bundle" describe_game_dir ;;
+            output) pick_job_dir BUNDLE_OUT "Where bundles go" ;;
+            emulator)
+                local f
+                f="$(tui_pick_file "The Eden AppImage to put in bundles (empty: found automatically)" "${BUNDLE_EMU:-$HOME/Applications/}")" || continue
+                [ -z "$f" ] || [ -f "${f/#\~/$HOME}" ] || { tui_msg "Bundle" "Not a file: $f"; continue; }
+                BUNDLE_EMU="$f"; save_settings ;;
+            logs)   logs_menu "Bundle logs" bundle ;;
+            preview|run)
+                need_dir "$in" BUNDLE_IN "Folder of games to bundle" || continue; in="$ND"
+                out="$(job_out "$BUNDLE_OUT" "$in" bundles)"
+                job_ready || continue
+                job_args; bundle_emu_args
+                if [ "$choice" = preview ]; then
+                    show_preview "Bundle preview: $(tui_tilde "$in")" "$BUNDLE_SH" -n -o "$out" "${BEMU[@]+"${BEMU[@]}"}" "${JOB_ARGS[@]}" "$in"
+                else
+                    confirm "Bundle" "Make one executable per game in this folder?
+
+Folder:  $(tui_tilde "$in") ($n files)
+Output:  $(tui_tilde "$out") ($(free_space "$out") free)
+Mode:    $(mode_label)
+
+Each bundle is about as large as its game plus the emulator; games with an update or DLC are merged first (in the cache, removed afterwards). The bundles hold your keys: keep them to yourself." "Bundle" || continue
+                    run_job "Bundle" bundle "$BUNDLE_SH" -o "$out" "${BEMU[@]+"${BEMU[@]}"}" "${JOB_ARGS[@]}" "$in"
                 fi ;;
         esac
     done
@@ -1107,7 +1164,8 @@ Games folder: $(show_path "$g" "not set yet (Setup)")" \
             "Decrypt"  "Decrypt NSP/XCI with your keys" \
             "Encrypt"  "Encrypt decrypted NSP/XCI back to the originals" \
             "Group"    "Move game files into a folder per game" \
-            "Ungroup"  "Move game files out of their game folders")" || break
+            "Ungroup"  "Move game files out of their game folders" \
+            "Bundle"   "Make each game one executable (game + Eden + keys)")" || break
         case "$choice" in
             Setup)    setup_screen ;;
             Browse)   browse_screen ;;
@@ -1118,6 +1176,7 @@ Games folder: $(show_path "$g" "not set yet (Setup)")" \
             Decrypt)  decrypt_screen ;;
             Encrypt)  encrypt_screen ;;
             Group)    group_screen ;;
+            Bundle)   bundle_screen ;;
             Ungroup)  ungroup_screen ;;
         esac
     done

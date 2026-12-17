@@ -31,6 +31,7 @@ for f in binfmt nca_header nca_content pfs0 hfs0 romfs bktr romfs_build nca_buil
     source "$SCRIPT_DIR/lib/$f.sh"
 done
 source "$SCRIPT_DIR/lib/switch_ops.sh"
+source "$SCRIPT_DIR/lib/squashfs.sh"
 PURE=1
 
 W="$(mktemp -d)"
@@ -292,6 +293,65 @@ cp "$G/Synth Game [0100CCCC00000000]/Synth Game merged.nsp" "$G/"
 bash "$SCRIPT_DIR/switch-ungroup.sh" "$G/Synth Game [0100CCCC00000000]" > "$W/ulog" 2>&1
 has "$W/ulog" "already exists" && [ -f "$G/Synth Game [0100CCCC00000000]/Synth Game merged.nsp" ] \
     && ok "ungroup: never overwrites; a game folder can be given directly" || bad "ungroup overwrote or didn't skip"
+
+echo "=== bundle (switch-bundle.sh, lib/squashfs.sh)"
+# needs a SquashFS AppImage runtime: $SWITCH_BUNDLE_TEST_RUNTIME, or the one
+# switch-bundle.sh downloaded before; never downloads one itself. Every
+# bundle is made in the scratch folder and deleted with it.
+RT="${SWITCH_BUNDLE_TEST_RUNTIME:-$(ls -1t "${XDG_CACHE_HOME:-$HOME/.cache}"/curator/switch-bundle/runtime/*-uruntime-appimage-squashfs-* 2>/dev/null | head -n1)}"
+if [ ! -f "$RT" ]; then
+    echo "SKIP: no AppImage runtime (set SWITCH_BUNDLE_TEST_RUNTIME, or run switch-bundle.sh once)"
+else
+    BW="$W/bundle"; mkdir -p "$BW/in1" "$BW/in2" "$BW/emu" "$BW/home"
+    cp "$BASE" "$BW/in1/"
+    cp "$BASE" "$L/Synth Game [0100CCCC00000800][v65536].nsp" "$BW/in2/"
+    # a fake Eden: an AppImage whose AppRun writes down how it was started
+    printf '#!/bin/sh\n{ echo "args: $*"; echo "data: $XDG_DATA_HOME"; echo "config: $XDG_CONFIG_HOME"; } > "$BUNDLE_TEST_LOG"\n' > "$BW/emu/AppRun"
+    printf 'f\tAppRun\t%s\t755\n' "$BW/emu/AppRun" > "$BW/emu/spec"
+    cat "$RT" > "$BW/Eden-test.AppImage"
+    SQFS_APPEND=1 squashfs_pack "$BW/Eden-test.AppImage" "$BW/emu/spec" 0 && chmod 755 "$BW/Eden-test.AppImage"
+    bun() { bash "$SCRIPT_DIR/switch-bundle.sh" -k "$KEYS" -c "$BW/cache" --emulator "$BW/Eden-test.AppImage" --runtime "$RT" "$@"; }
+    bun -n -o "$BW/out" "$BW/in1" > "$BW/log" 2>&1
+    has "$BW/log" "would make: $BW/out/Synth Game [0100CCCC00000000][v0].AppImage" && [ ! -e "$BW/out" ] \
+        && ok "bundle -n: says what it would make, makes nothing" || { bad "bundle -n"; cat "$BW/log"; }
+    bun -o "$BW/out" "$BW/in1" > "$BW/log" 2>&1; rc=$?
+    B1="$BW/out/Synth Game [0100CCCC00000000][v0].AppImage"
+    [ "$rc" -eq 0 ] && [ -x "$B1" ] && ok "bundle: a single base file" || { bad "bundle: single base (rc $rc)"; cat "$BW/log"; }
+    if [ -x "$B1" ]; then
+        cmp -s <(head -c "$(stat -c %s "$RT")" "$B1") "$RT" && ok "bundle: starts with the runtime" || bad "bundle: runtime"
+        ( cd "$BW" && "$B1" --appimage-extract > /dev/null 2>&1 )
+        X="$BW/squashfs-root"
+        cmp -s "$X/game/$(basename "$BASE")" "$BASE" && cmp -s "$X/eden/Eden.AppImage" "$BW/Eden-test.AppImage" \
+            && cmp -s "$X/keys/prod.keys" "$KEYS" && [ -x "$X/AppRun" ] && [ -f "$X/game.desktop" ] \
+            && [ "$(stat -c %a "$X/keys/prod.keys")" = 600 ] \
+            && ok "bundle: holds the game, the emulator, the keys (mode 600) and AppRun" || { bad "bundle: contents"; ls -lR "$X"; }
+        grep -qx 'Name=Synth Game' "$X/game.desktop" && ok "bundle: desktop entry named after the game" || bad "bundle: desktop entry"
+        rm -rf "$X"
+        bun -o "$BW/out" "$BW/in1" > "$BW/log" 2>&1
+        has "$BW/log" "up to date" && ok "bundle: a second run leaves it alone" || { bad "bundle: rerun"; cat "$BW/log"; }
+        # running it: the portable data folder next to it, keys copied there
+        if command -v fusermount3 > /dev/null || command -v fusermount > /dev/null; then
+            mv "$B1" "$BW/home/game.AppImage"
+            BUNDLE_TEST_LOG="$BW/run.log" "$BW/home/game.AppImage" --extra > "$BW/runout" 2>&1
+            has "$BW/run.log" "args: -f -g " && has "$BW/run.log" "/game/$(basename "$BASE") --extra" \
+                && ok "bundle run: starts the emulator full screen on its game" || { bad "bundle run: arguments"; cat "$BW/run.log" "$BW/runout"; }
+            has "$BW/run.log" "data: $BW/home/game.AppImage.data/share" && has "$BW/run.log" "config: $BW/home/game.AppImage.data/config" \
+                && [ -d "$BW/home/game.AppImage.data" ] && ok "bundle run: saves and settings go next to the bundle" || bad "bundle run: data folder"
+            cmp -s "$BW/home/game.AppImage.data/share/eden/keys/prod.keys" "$KEYS" \
+                && [ "$(stat -c %a "$BW/home/game.AppImage.data/share/eden/keys/prod.keys")" = 600 ] \
+                && ok "bundle run: keys copied for the emulator (mode 600)" || bad "bundle run: keys"
+        else
+            echo "SKIP: bundle run (no FUSE)"
+        fi
+    fi
+    # the synthetic update can't be merged (no Program NCA; the merge refuses
+    # it), which tests the failure path: reported, nothing half-written
+    bun -o "$BW/out2" "$BW/in2" > "$BW/log" 2>&1; rc=$?
+    [ "$rc" -ne 0 ] && has "$BW/log" "merge failed" && [ -z "$(ls -A "$BW/out2" 2>/dev/null)" ] \
+        && ok "bundle: a failed merge is reported, no bundle left behind" || { bad "bundle: failed merge (rc $rc)"; cat "$BW/log"; ls -la "$BW/out2"; }
+    bun -o "$BW/out3" "$L/Synth Game [0100CCCC00000800][v65536].nsp" > "$BW/log" 2>&1
+    has "$BW/log" "skipped: no base game" && ok "bundle: an update alone is skipped" || { bad "bundle: update alone"; cat "$BW/log"; }
+fi
 
 echo
 echo "$PASS passed, $FAIL failed"
