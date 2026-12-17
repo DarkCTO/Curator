@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # curator-tool-name: Switch
-# curator-tool-desc: Nintendo Switch: merge base + update + DLC into one NSP per game, compress to NSZ/XCZ
+# curator-tool-desc: Nintendo Switch: merge/split base + update + DLC, compress/decompress NSZ/XCZ
 #
-# Terminal UI for the Switch tool. Wraps switch-merge.sh and
-# switch-compress.sh. Works on its own
+# Terminal UI for the Switch tool. Wraps switch-merge.sh, switch-split.sh,
+# switch-compress.sh and switch-decompress.sh. Works on its own
 # (./tui.sh from this folder - no Curator needed, so tools/switch/ can be
 # copied anywhere) or from Curator's menu (./curator switch).
 #
 # Settings are saved to ${XDG_CONFIG_HOME:-~/.config}/curator/switch.conf.
-# Merge and compress logs are written to tools/switch/logs/.
+# Logs of every run are written to tools/switch/logs/.
 set -uo pipefail
 
 SWITCH_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
@@ -27,6 +27,8 @@ else
 fi
 MERGE_SH="$SWITCH_DIR/switch-merge.sh"
 COMPRESS_SH="$SWITCH_DIR/switch-compress.sh"
+DECOMPRESS_SH="$SWITCH_DIR/switch-decompress.sh"
+SPLIT_SH="$SWITCH_DIR/switch-split.sh"
 SMTOOL="$SWITCH_DIR/bin/smtool"
 LOG_DIR="$SWITCH_DIR/logs"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/curator"
@@ -45,6 +47,9 @@ C_LEVEL=18
 C_BLOCK=0
 C_KEEP=0
 C_VERIFY=1
+# Split screen
+SPLIT_IN=""        # empty: the merge output folder if it exists, else the input folder
+SPLIT_OUT=""       # empty: split/ inside SPLIT_IN
 
 # The config is parsed as plain KEY=value lines (never sourced), and only
 # known keys are accepted.
@@ -63,6 +68,8 @@ load_settings() {
             C_BLOCK)    [ "$value" = 1 ] && C_BLOCK=1 || C_BLOCK=0 ;;
             C_KEEP)     [ "$value" = 1 ] && C_KEEP=1 || C_KEEP=0 ;;
             C_VERIFY)   [ "$value" = 0 ] && C_VERIFY=0 || C_VERIFY=1 ;;
+            SPLIT_IN)   SPLIT_IN="$value" ;;
+            SPLIT_OUT)  SPLIT_OUT="$value" ;;
         esac
     done < "$CONF"
 }
@@ -73,6 +80,7 @@ save_settings() {
         "$INPUT_DIR" "$OUTPUT_DIR" "$KEYS_FILE" "$PURE" > "$CONF"
     printf 'COMPRESS_IN=%s\nCOMPRESS_OUT=%s\nC_LEVEL=%s\nC_BLOCK=%s\nC_KEEP=%s\nC_VERIFY=%s\n' \
         "$COMPRESS_IN" "$COMPRESS_OUT" "$C_LEVEL" "$C_BLOCK" "$C_KEEP" "$C_VERIFY" >> "$CONF"
+    printf 'SPLIT_IN=%s\nSPLIT_OUT=%s\n' "$SPLIT_IN" "$SPLIT_OUT" >> "$CONF"
 }
 
 # Output folder actually used: the setting, or <input>/merged by default.
@@ -456,9 +464,9 @@ logs_screen() {
     local f
     while IFS= read -r f; do
         items+=("$(basename "$f")" "$(grep -m1 '^==> Batch summary' "$f" | sed 's/^==> //')")
-    done < <(ls -1t "$LOG_DIR"/merge-*.log "$LOG_DIR"/compress-*.log "$LOG_DIR"/decompress-*.log 2>/dev/null | head -n 30)
+    done < <(ls -1t "$LOG_DIR"/merge-*.log "$LOG_DIR"/split-*.log "$LOG_DIR"/compress-*.log "$LOG_DIR"/decompress-*.log 2>/dev/null | head -n 30)
     if [ "${#items[@]}" -eq 0 ]; then
-        tui_msg "Logs" "No logs yet. They are saved to $(tui_tilde "$LOG_DIR") after each merge or compress run."
+        tui_msg "Logs" "No logs yet. They are saved to $(tui_tilde "$LOG_DIR") after each run."
         return
     fi
     local choice
@@ -619,9 +627,10 @@ Existing output files are skipped. Every NCA is hash-checked when decompressing.
 run_compress() {
     local dec="$1" in="$2" out="$3" log rc summary done_lines name
     local -a args=(-o "$out" -k "$KEYS_FILE")
+    local script="$COMPRESS_SH"
     [ "$PURE" -eq 1 ] && args+=(--pure-bash)
     if [ "$dec" -eq 1 ]; then
-        args+=(-D); name=decompress
+        script="$DECOMPRESS_SH"; name=decompress
     else
         name=compress
         args+=(-l "$C_LEVEL")
@@ -641,7 +650,7 @@ run_compress() {
     echo
 
     trap 'echo; echo "==> Interrupted by user"' INT
-    "$COMPRESS_SH" "${args[@]}" "$in" 2>&1 | tee "$log"
+    "$script" "${args[@]}" "$in" 2>&1 | tee "$log"
     rc=${PIPESTATUS[0]}
     trap - INT
 
@@ -659,6 +668,159 @@ Log: $(tui_tilde "$log")" "View log" "Close"; then
     fi
 }
 
+# ---------------------------------------------------------------- split
+
+split_input() {
+    local out
+    if [ -n "$SPLIT_IN" ]; then printf '%s' "$SPLIT_IN"; return; fi
+    out="$(effective_output)"
+    if [ -n "$out" ] && [ -d "$out" ]; then printf '%s' "$out"
+    else printf '%s' "$INPUT_DIR"; fi
+}
+
+split_output() {
+    local in
+    if [ -n "$SPLIT_OUT" ]; then printf '%s' "$SPLIT_OUT"; return; fi
+    in="$(split_input)"
+    if [ -n "$in" ]; then printf '%s' "$in/split"; fi
+}
+
+describe_split_dir() {
+    local n
+    n="$(count_ext "$1" nsp nsz xci xcz)"
+    if [ "$n" -gt 0 ]; then echo "$n game file(s)"; fi
+}
+
+split_set_input() {
+    local d
+    d="$(tui_pick_dir "Choose the folder with files to split" "$(split_input)" describe_split_dir)" || return 1
+    SPLIT_IN="$d"
+    save_settings
+}
+
+split_set_output() {
+    local d
+    if [ -n "$SPLIT_OUT" ] && tui_yesno "Split output folder" "Output folder is currently:
+$(tui_tilde "$SPLIT_OUT")
+
+Reset it to the default (a 'split' folder inside the folder being split), or choose another folder?" "Reset" "Choose"; then
+        SPLIT_OUT=""
+        save_settings
+        return 0
+    fi
+    d="$(tui_pick_dir "Choose where split files go" "${SPLIT_OUT:-$(split_input)}")" || return 1
+    SPLIT_OUT="$d"
+    save_settings
+}
+
+# split_ready - an existing folder with game files, and the checks pass.
+split_ready() {
+    local in lines="" i
+    in="$(split_input)"
+    if [ -z "$in" ] || [ ! -d "$in" ]; then
+        split_set_input || return 1
+        in="$(split_input)"
+    fi
+    run_checks
+    if [ "$CHECK_FAILS" -gt 0 ]; then
+        for (( i = 1; i < ${#CHECK_ITEMS[@]}; i += 2 )); do
+            [[ "${CHECK_ITEMS[i]}" == "[FAIL]"* ]] && lines+="${CHECK_ITEMS[i]}"$'\n'
+        done
+        tui_msg "Not ready" "Fix these first (Switch > Setup checks):
+
+$lines"
+        return 1
+    fi
+    if [ "$(count_ext "$in" nsp nsz xci xcz)" -eq 0 ]; then
+        tui_msg "Nothing to split" "No .nsp, .nsz, .xci or .xcz files in:
+$(tui_tilde "$in")
+
+Only files directly in this folder are used (not subfolders)."
+        return 1
+    fi
+}
+
+split_args() {
+    SPLIT_ARGS=(-o "$(split_output)" -k "$KEYS_FILE")
+    [ "$PURE" -eq 1 ] && SPLIT_ARGS+=(--pure-bash)
+    return 0
+}
+
+split_preview() {
+    split_ready || return
+    local tmp
+    tmp="$(mktemp)"
+    split_args
+    tui_info "Reading $(tui_tilde "$(split_input)")
+
+Listing the titles inside each file. This only takes a few seconds per file."
+    "$SPLIT_SH" -n "${SPLIT_ARGS[@]}" "$(split_input)" > "$tmp" 2>&1
+    sed -i -E 's/^==> //' "$tmp"
+    tui_textfile "Split preview: $(tui_tilde "$(split_input)")" "$tmp"
+    rm -f "$tmp"
+}
+
+split_run() {
+    split_ready || return
+    local in out log rc summary free parent
+    in="$(split_input)"; out="$(split_output)"
+    parent="$out"; while [ ! -d "$parent" ]; do parent="$(dirname "$parent")"; done
+    free="$(df -h --output=avail "$parent" 2>/dev/null | tail -n1 | tr -d ' ')"
+    tui_yesno "Split" "Split every file in this folder that holds more than one title?
+
+Input:   $(tui_tilde "$in") ($(count_ext "$in" nsp nsz xci xcz) files)
+Output:  $(tui_tilde "$out") (${free:-?} free)
+Mode:    $(mode_label)
+
+Each title (game, update, DLC) gets its own NSP, or NSZ if it was compressed. Files are copied, not changed, so the outputs together are about as large as the inputs. A merged file splits into the game (with its update already applied) and each DLC: the original base and update files can't be recovered from a merge." "Split" "Cancel" || return
+    split_args
+    mkdir -p "$LOG_DIR"
+    log="$LOG_DIR/split-$(date +%Y%m%d-%H%M%S).log"
+
+    clear
+    echo "$TUI_BACKTITLE > Split"
+    echo "Input:  $in"
+    echo "Output: $out"
+    echo "Log:    $log"
+    echo "Press Ctrl+C to stop."
+    echo
+
+    trap 'echo; echo "==> Interrupted by user"' INT
+    "$SPLIT_SH" "${SPLIT_ARGS[@]}" "$in" 2>&1 | tee "$log"
+    rc=${PIPESTATUS[0]}
+    trap - INT
+
+    tui_pause "Finished (exit status $rc). Press Enter for the summary..."
+    summary="$(sed -n '/^==> Batch summary/,$p' "$log")"
+    [ -n "$summary" ] || summary="The split stopped before finishing (exit status $rc).
+Check the log for errors."
+    if tui_yesno "Split result" "$summary
+
+Log: $(tui_tilde "$log")" "View log" "Close"; then
+        tui_textfile "$(basename "$log")" "$log"
+    fi
+}
+
+split_screen() {
+    local choice in n
+    while true; do
+        in="$(split_input)"
+        n=0; [ -n "$in" ] && [ -d "$in" ] && n="$(count_ext "$in" nsp nsz xci xcz)"
+        choice="$(tui_menu "Split" "Splits files holding several titles (a merged game, a bundled base + update + DLC, a multi-game cartridge) into one NSP per title. The reverse of Merge.
+Mode: $(mode_label)" \
+            "input"   "Folder:  $(show_path "$in" "(not set)")" \
+            "output"  "Output:  $(show_path "$SPLIT_OUT" "split/ inside the folder")" \
+            "preview" ">> Preview: list the titles in each file" \
+            "run"     ">> Split $n file(s) (.nsp/.nsz/.xci/.xcz)")" || return
+        case "$choice" in
+            input)   split_set_input ;;
+            output)  split_set_output ;;
+            preview) split_preview ;;
+            run)     split_run ;;
+        esac
+    done
+}
+
 # ---------------------------------------------------------------- main menu
 
 main() {
@@ -671,19 +833,21 @@ main() {
         else setup_desc="$CHECK_FAILS problem(s) to fix"; fi
         if [ -n "$INPUT_DIR" ]; then input_desc="Input: $(tui_tilde "$INPUT_DIR")"
         else input_desc="No input folder chosen yet"; fi
-        choice="$(TUI_CANCEL_LABEL="$quit_label" tui_menu "Switch" "Merge Nintendo Switch base games, updates and DLC into one installable NSP per game, and compress games to NSZ/XCZ.
+        choice="$(TUI_CANCEL_LABEL="$quit_label" tui_menu "Switch" "Merge Nintendo Switch base games, updates and DLC into one installable NSP per game (or split them apart), and compress games to NSZ/XCZ (or decompress them).
 $input_desc" \
             "Setup"    "Setup checks: $setup_desc" \
             "Settings" "Input/output folders, keys file, mode" \
             "Scan"     "Scan & preview: see which games will be merged" \
             "Merge"    "Merge everything in the input folder" \
+            "Split"    "Split files holding several titles into one NSP per title" \
             "Compress" "Compress NSP/XCI to NSZ/XCZ, or decompress back" \
-            "Logs"     "View previous merge and compress logs")" || break
+            "Logs"     "View previous logs")" || break
         case "$choice" in
             Setup)    setup_screen ;;
             Settings) settings_screen ;;
             Scan)     scan_screen ;;
             Merge)    merge_screen ;;
+            Split)    split_screen ;;
             Compress) compress_screen ;;
             Logs)     logs_screen ;;
         esac

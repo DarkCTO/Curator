@@ -7,8 +7,8 @@ Curator automates cataloging all of your digital media. Curator decides
 ## Status
 
 Early setup. The first tool is `switch`, for Nintendo Switch games. Right
-now it has two jobs: `switch-merge` (merge base game + update + DLC into one
-NSP per game) and `switch-compress` (NSP/XCI ⇄ NSZ/XCZ, a native reimplementation inspired by nsz). Cataloging itself isn't built yet.
+now it has four jobs: `switch-merge` (merge base game + update + DLC into one
+NSP per game), `switch-split` (its reverse), `switch-compress` (NSP/XCI → NSZ/XCZ, a native reimplementation inspired by nsz) and `switch-decompress` (its reverse). Cataloging itself isn't built yet.
 
 ## Running Curator
 
@@ -40,4 +40,4 @@ its own README.
 
 | Tool | What it does |
 | --- | --- |
-| [`switch`](tools/switch/README.md) | Nintendo Switch utilities. `switch-merge.sh` merges base game + update + DLC files (`.nsp`/`.xci`) into one installable NSP per title. `switch-compress.sh` compresses NSP/XCI to NSZ/XCZ and back, with its own implementation (no nsz needed); like merge, it has a fast compiled path and `--pure-bash`. Requires your own `prod.keys`. Build the fast path once with `make -C tools/switch/src/smtool` (needs OpenSSL and zstd dev headers), or run either script with `--pure-bash`. |
+| [`switch`](tools/switch/README.md) | Nintendo Switch utilities. `switch-merge.sh` merges base game + update + DLC files (`.nsp`/`.xci`) into one installable NSP per title. `switch-split.sh` splits files holding several titles into one NSP per title. `switch-compress.sh` compresses NSP/XCI to NSZ/XCZ and `switch-decompress.sh` turns them back, with their own implementation (no nsz needed); like merge, it has a fast compiled path and `--pure-bash`. Requires your own `prod.keys`. Build the fast path once with `make -C tools/switch/src/smtool` (needs OpenSSL and zstd dev headers), or run either script with `--pure-bash`. |

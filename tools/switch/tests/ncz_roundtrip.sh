@@ -197,10 +197,13 @@ xci_file() {
 MODE=""
 # run <switch-compress.sh args...> - runs the current MODE's path with a
 # fixed thread count, so outputs of the two paths can be compared byte for byte.
+# A leading -D runs switch-decompress.sh instead (the reverse tool).
 run() {
     local -a m=()
+    local script=switch-compress.sh
     [ "$MODE" = "pure" ] && m=(--pure-bash)
-    bash "$SCRIPT_DIR/switch-compress.sh" "${m[@]}" -t 2 -k "$KEYS" "$@" >"$W/log" 2>&1
+    if [ "${1:-}" = "-D" ]; then script=switch-decompress.sh; shift; fi
+    bash "$SCRIPT_DIR/$script" "${m[@]}" -t 2 -k "$KEYS" "$@" >"$W/log" 2>&1
 }
 
 # suite <smtool|pure> - every check, for one implementation.
@@ -219,6 +222,13 @@ suite() {
             ok "round trip with -K is byte-identical"
         else
             bad "round trip with -K differs"; cat "$W/log"
+        fi
+
+        if bash "$SCRIPT_DIR/switch-compress.sh" ${MODE:+$([ "$MODE" = pure ] && echo --pure-bash)} -D -t 2 -k "$KEYS" -o "$R/uD" "$NSZ" >"$W/log" 2>&1 \
+            && cmp -s "$NSP" "$R/uD/Test Game [0100ABCD00000000][v0].nsp"; then
+            ok "switch-compress.sh -D still decompresses (same as switch-decompress.sh)"
+        else
+            bad "switch-compress.sh -D (log below)"; cat "$W/log"
         fi
 
         # String table with zero slack (names fill it exactly: 37 + 27 = 64),

@@ -49,6 +49,30 @@
 > identical files and can each decompress the other's.
 > switch-merge.sh also accepts `--pure-bash` as an alias for `--pure`.
 >
+> **switch-decompress.sh** (Curator addition): the reverse of
+> switch-compress.sh, NSZ→NSP and XCZ→XCI, every NCA hash-checked. Both
+> scripts share one engine, `lib/nsz_ops.sh` (`switch-compress.sh -D`
+> still works and does the same). Options: `-o`, `-k`, `-w`, `-t`,
+> `--pure-bash`.
+>
+> **switch-split.sh** (Curator addition): the reverse of switch-merge.sh.
+> Splits an NSP/NSZ/XCI/XCZ holding several titles into one NSP (or NSZ,
+> if the title holds compressed NCZs) per title: each title's Meta NCA,
+> every NCA its content meta lists, its `.cnmt.xml`, and the ticket and
+> certificate named after its title ID, copied byte for byte. A bundle of
+> base + update + DLC side by side comes apart into those separate files;
+> a switch-merge output splits into the game (with the update already
+> applied: merging rebuilt base and update into one title, so the
+> original base and update can't be recovered by any tool) and each DLC.
+> A single-title NSP is skipped; an XCI becomes NSP(s) from its secure
+> partition. Output names: `<name> [<TitleID>][v<version>].nsp`, with
+> `<name>` taken from the input's file name. Options: `-o`, `-k`, `-n`
+> (dry run), `-w`, `--pure-bash`. The op_* wrappers it shares with
+> switch-merge now live in `lib/switch_ops.sh`. `tests/split_test.sh`
+> builds two titles with real encrypted Meta NCAs at runtime and checks
+> both paths. Checked on Mario Kart 8 Deluxe: the merged NSP split back
+> into the game and the DLC, every file inside identical to its source.
+>
 > **Test fixtures:** only the synthetic BKTR fixtures are in git. The ones
 > taken from real games (cnmt, NACP, Control NCA/RomFs, ticket, headers)
 > stay local and git-ignored; `tests/run.sh` skips their tests when
@@ -58,9 +82,10 @@
 > this folder can be copied anywhere without the rest of Curator; inside
 > Curator it's also under `./curator` > Tools > Switch. It offers
 > setup checks (keys, smtool, with a build button), saved settings,
-> **Scan & preview**, a merge screen with live output, a **Compress**
-> screen (NSP/XCI ⇄ NSZ/XCZ with level, solid/block, keep and verify
-> options) and logs saved in `tools/switch/logs/`. Preview runs `switch-merge.sh --list`, a Curator
+> **Scan & preview**, a merge screen with live output, a **Split**
+> screen (with a dry-run preview), a **Compress** screen (NSP/XCI ⇄
+> NSZ/XCZ with level, solid/block, keep and verify options; decompressing
+> runs switch-decompress.sh) and logs saved in `tools/switch/logs/`. Preview runs `switch-merge.sh --list`, a Curator
 > addition that classifies the inputs and prints one
 > `ENTRY<TAB>type<TAB>base_id<TAB>version<TAB>source` line per title (or
 > `ERROR<TAB>source<TAB>message`) without merging. For XCIs it reads only
