@@ -91,7 +91,12 @@ esde_running() {
 #   link     <path> <source>             emulator AppImage we linked
 #   moved    <path> <original path>      emulator AppImage we moved
 #   romdir   <path>                      ROM folder we created
-#   romlink  <path> <target>             system link we made
+#   romlink  <path> <target>             whole-folder system link (made
+#                                        by older versions)
+#   romsys   <path>                      system folder of game entries
+#   customsys <file>:<system>            our <system> in custom es_systems.xml
+#   customfile <file>                    custom es_systems.xml we created
+#   cache    <path>                      merged games cache
 #   setting  <file> <name> <old value>   setting we changed (old value "-"
 #                                        when it wasn't set); first change
 #                                        only, so uninstall restores it
@@ -130,3 +135,100 @@ esde_setting_remove() {
     tmp="$(mktemp "$1.XXXXXX")"
     grep -v -F "name=\"$2\"" "$1" > "$tmp"; mv "$tmp" "$1"
 }
+
+# ---------------------------------------------------------------- systems
+
+# esde_find_tool <system> - the tui.sh of the Curator game tool for an ES-DE
+# system (its header says "# curator-esde-system: <system>").
+esde_find_tool() {
+    local root t
+    for root in "${CURATOR_ROOT:-}/tools" "$ESDE_TOOL_DIR/.."; do
+        [ -d "$root" ] || continue
+        for t in "$root"/*/tui.sh; do
+            [ -f "$t" ] || continue
+            if grep -qE "^# curator-esde-system:.*\\b$1\\b" "$t" && grep -q '^# curator-tool-games: *yes' "$t"; then
+                readlink -f "$t"; return 0
+            fi
+        done
+    done
+    return 1
+}
+
+# esde_safe_name <name> - a game name usable as a file name.
+esde_safe_name() {
+    local s="$1"
+    s="${s//:/ -}"; s="${s//\// }"; s="${s//\\/ }"
+    s="$(printf '%s' "$s" | tr -d '*?"<>|' | tr -d '\000-\037')"
+    s="${s#.}"
+    printf '%s' "${s:-game}"
+}
+
+# esde_override <system> - the <system> block that makes ES-DE run Curator's
+# launchers for a system (merge mode); fails for systems without one. The
+# commands keep ES-DE's own emulators as alternatives for plain files.
+CURATOR_OVERRIDE_MARK='<!-- curator: written by the Curator ES-DE tool; uninstalling removes it -->'
+esde_override() {
+    case "$1" in
+        switch) cat <<EOT
+    <system>
+        $CURATOR_OVERRIDE_MARK
+        <name>switch</name>
+        <fullname>Nintendo Switch</fullname>
+        <path>%ROMPATH%/switch</path>
+        <extension>.sh .SH .nca .NCA .nro .NRO .nso .NSO .nsp .NSP .xci .XCI</extension>
+        <command label="Eden (Standalone, game merged by Curator)">%EMULATOR_OS-SHELL% %ROM% eden</command>
+        <command label="Ryujinx (Standalone, game merged by Curator)">%EMULATOR_OS-SHELL% %ROM% ryujinx</command>
+        <command label="Eden (Standalone)">%EMULATOR_EDEN% -f -g %ROM%</command>
+        <command label="Ryujinx (Standalone)">%EMULATOR_RYUJINX% %ROM%</command>
+        <platform>switch</platform>
+        <theme>switch</theme>
+    </system>
+EOT
+        ;;
+        *) return 1 ;;
+    esac
+}
+
+# esde_override_state <file> <system> - "curator" (our block is there),
+# "other" (a system block of someone else), or "none".
+esde_override_state() {
+    [ -f "$1" ] || { echo none; return; }
+    awk -v sys="$2" -v mark="$CURATOR_OVERRIDE_MARK" '
+        /<system>/ { insys = 1; ours = 0; name = "" }
+        insys && index($0, mark) { ours = 1 }
+        insys && match($0, /<name>[^<]*<\/name>/) { name = substr($0, RSTART + 6, RLENGTH - 13) }
+        /<\/system>/ { if (name == sys) { state = ours ? "curator" : "other"; if (!ours) found_other = 1 } insys = 0 }
+        END { print (found_other ? "other" : (state ? state : "none")) }' "$1"
+}
+
+# esde_override_write <file> <system> - adds or replaces our block.
+esde_override_write() {
+    local file="$1" sys="$2" block tmp
+    block="$(esde_override "$sys")" || return 1
+    mkdir -p "$(dirname "$file")"
+    if [ ! -s "$file" ]; then
+        printf '<?xml version="1.0"?>\n<systemList>\n%s\n</systemList>\n' "$block" > "$file"
+        return
+    fi
+    esde_override_remove "$file" "$sys"
+    tmp="$(mktemp "$file.XXXXXX")"
+    BLOCK="$block" awk '/<\/systemList>/ && !done { print ENVIRON["BLOCK"]; done = 1 } { print }' "$file" > "$tmp" && mv "$tmp" "$file"
+}
+
+# esde_override_remove <file> <system> - removes our block, keeps the rest.
+esde_override_remove() {
+    [ -f "$1" ] || return 0
+    local tmp
+    tmp="$(mktemp "$1.XXXXXX")"
+    awk -v sys="$2" -v mark="$CURATOR_OVERRIDE_MARK" '
+        /<system>/ { buf = $0; insys = 1; ours = 0; name = ""; next }
+        insys { buf = buf "\n" $0
+                if (index($0, mark)) ours = 1
+                if (match($0, /<name>[^<]*<\/name>/)) name = substr($0, RSTART + 6, RLENGTH - 13)
+                if ($0 ~ /<\/system>/) { if (!(ours && name == sys)) print buf; insys = 0 }
+                next }
+        { print }' "$1" > "$tmp" && mv "$tmp" "$1"
+}
+
+# esde_override_empty <file> - the file holds no <system> at all any more.
+esde_override_empty() { ! grep -q '<system>' "$1" 2>/dev/null; }

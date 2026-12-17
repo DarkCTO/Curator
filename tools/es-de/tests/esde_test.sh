@@ -84,33 +84,113 @@ printf 'emu2' > "$W/dl/Ryujinx-test.AppImage"
 check "--move moves the file" [ -f "$W/apps/Ryujinx-test.AppImage" ] && [ ! -L "$W/apps/Ryujinx-test.AppImage" ] && [ ! -e "$W/dl/Ryujinx-test.AppImage" ]
 
 echo "== esde-roms.sh"
-H="$W/home"; R="$W/roms"; G="$W/games"; G2="$W/games2"
-mkdir -p "$G" "$G2" "$W/snes"
-"$T/esde-roms.sh" -n -H "$H" -r "$R" switch="$G" > "$W/o" 2>&1
+H="$W/home"; R="$W/roms"; G="$W/games"
+mkdir -p "$G/Kart & Co [0100152000022000]"
+for f in "Kart & Co [0100152000022000]/base.nsp" "Kart & Co [0100152000022000]/upd.nsp" dlc.nsp solo.nsp lone-update.nsp; do printf 'x' > "$G/$f"; done
+cat > "$W/rscan" <<EOF
+GROUP	0100152000022000	Kart & Co [0100152000022000]	base v0, update v1, 1 DLC, 3 files
+FILE	0100152000022000	$G/Kart & Co [0100152000022000]/base.nsp	Base v0
+FILE	0100152000022000	$G/Kart & Co [0100152000022000]/upd.nsp	Update v1507328 (3.0.3)
+FILE	0100152000022000	$G/dlc.nsp	DLC 0100152000023001 v65536
+GROUP	01000000000a0000	Solo: The "Game" [01000000000A0000]	base v0, 1 file
+FILE	01000000000a0000	$G/solo.nsp	Base v0
+GROUP	01000000000c0000	Lonely [01000000000C0000]	no base game, update v1, 1 file
+FILE	01000000000c0000	$G/lone-update.nsp	Update v65536
+EOF
+# a stand-in for the Switch tool: scan from the file above, "merge" = a file in the cache
+FT="$W/faketool/tui.sh"; mkdir -p "$W/faketool"
+cat > "$FT" <<EOF
+#!/usr/bin/env bash
+# curator-tool-games: yes
+# curator-esde-system: switch
+case "\$1" in
+    --scan) cat "$W/rscan" ;;
+    --playable) c="\$2"; shift 2; if [ \$# -eq 1 ]; then echo "\$1"; else mkdir -p "\$c/0100152000022000"; : > "\$c/0100152000022000/merged.nsp"; echo "\$c/0100152000022000/merged.nsp"; fi ;;
+esac
+EOF
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > %q\n' "$W/emu-args" > "$W/fake-emu"; chmod +x "$W/fake-emu"
+before="$(cd "$G" && find . -printf '%p %s %T@\n' | sort)"
+rr() { "$T/esde-roms.sh" -H "$H" -r "$R" -c "$W/cache" --tool "$FT" "$@"; }
+rr -n switch="$G" > "$W/o" 2>&1
 check "dry run: nothing created" [ ! -e "$R" ] && [ ! -e "$H/settings/es_settings.xml" ]
-"$T/esde-roms.sh" -H "$H" -r "$R" switch="$G" > "$W/o" 2>&1
-check "link created" [ "$(readlink -f "$R/switch")" = "$G" ]
+check "dry run lists the entries" has "$W/o" "would add: Kart & Co [0100152000022000].sh"
+rr switch="$G" > "$W/o" 2>&1
+check "make entries exits 0" [ $? -eq 0 ]
+check "system folder is a real folder" [ -d "$R/switch" ] && [ ! -L "$R/switch" ]
+check "one launcher per game" [ "$(find "$R/switch" -name '*.sh' | wc -l)" -eq 2 ]
+check "launcher named after the game" [ -x "$R/switch/Kart & Co [0100152000022000].sh" ]
+check "unsafe characters left out of names" [ -f "$R/switch/Solo - The Game [01000000000A0000].sh" ]
+check "game without a base not listed" [ -z "$(find "$R/switch" -name '*Lonely*')" ]
+check "no update or DLC entries" [ "$(find "$R/switch" -mindepth 1 ! -name .curator-entries | wc -l)" -eq 2 ]
+check "summary counts" has "$W/o" "merge mode: 3 game(s): 2 added, 0 updated, 0 removed, 1 without a base game not listed"
 check "ROMDirectory written" [ "$(esde_setting_get "$H/settings/es_settings.xml" ROMDirectory)" = "$R" ]
-"$T/esde-roms.sh" -H "$H" -r "$R" switch="$G" > "$W/o" 2>&1
-check "again: already linked" has "$W/o" "already linked"
-"$T/esde-roms.sh" -H "$H" -r "$R" switch="$G2" > "$W/o" 2>&1
-check "repointed" [ "$(readlink -f "$R/switch")" = "$G2" ]
-mkdir -p "$R/snes"; echo info > "$R/snes/systeminfo.txt"
-"$T/esde-roms.sh" -H "$H" -r "$R" snes="$W/snes" > "$W/o" 2>&1
-check "ES-DE's empty system folder replaced by a link" [ -L "$R/snes" ]
-mkdir -p "$R/n64"; echo rom > "$R/n64/game.z64"
-"$T/esde-roms.sh" -H "$H" -r "$R" n64="$G" > "$W/o" 2>&1
-check "real folder with files: fails" [ $? -ne 0 ]
-check "real folder with files: untouched" [ -f "$R/n64/game.z64" ] && [ ! -L "$R/n64" ]
+C="$H/custom_systems/es_systems.xml"
+check "custom switch system written" [ "$(esde_override_state "$C" switch)" = curator ]
+check "custom systems file is valid XML" xmllint --noout "$C"
+check "custom system runs the launchers" has "$C" '%EMULATOR_OS-SHELL% %ROM% eden'
+check "games folder unchanged" [ "$(cd "$G" && find . -printf '%p %s %T@\n' | sort)" = "$before" ]
+out="$(bash "$R/switch/Kart & Co [0100152000022000].sh" --prepare 2>/dev/null)"
+check "launcher --prepare gives the merged file" [ "$out" = "$W/cache/switch/0100152000022000/merged.nsp" ]
+ESDE_LAUNCH_EMULATOR="$W/fake-emu" bash "$R/switch/Kart & Co [0100152000022000].sh" eden > /dev/null 2>&1
+check "launcher starts Eden on the merged file" [ "$(tr '\n' ' ' < "$W/emu-args")" = "-f -g $W/cache/switch/0100152000022000/merged.nsp " ]
+ESDE_LAUNCH_EMULATOR="$W/fake-emu" bash "$R/switch/Solo - The Game [01000000000A0000].sh" ryujinx > /dev/null 2>&1
+check "single-file game: plays the file itself (Ryujinx)" [ "$(cat "$W/emu-args")" = "$G/solo.nsp" ]
+check "launch log written" [ -s "$W/cache/switch/launch.log" ]
+rr switch="$G" > "$W/o" 2>&1
+check "again: entries updated, none added" has "$W/o" "0 added, 2 updated, 0 removed"
+grep -v solo "$W/rscan" > "$W/rscan2" && cp "$W/rscan2" "$W/rscan"
+rr switch="$G" > "$W/o" 2>&1
+check "entry for a game that's gone removed" [ ! -e "$R/switch/Solo - The Game [01000000000A0000].sh" ]
+: > "$R/switch/my-own.txt"
+rr -m base switch="$G" > "$W/o" 2>&1
+check "base mode: link to the base file" [ "$(readlink "$R/switch/Kart & Co [0100152000022000].nsp")" = "$G/Kart & Co [0100152000022000]/base.nsp" ]
+check "base mode: launchers removed" [ -z "$(find "$R/switch" -name '*.sh')" ]
+check "base mode: custom system removed" [ "$(esde_override_state "$C" switch)" = none ]
+check "base mode: custom file Curator created deleted" [ ! -e "$C" ]
+check "your own file in the folder kept" [ -f "$R/switch/my-own.txt" ]
+rm "$R/switch/my-own.txt"
+mkdir -p "$H/custom_systems"
+printf '<?xml version="1.0"?>\n<systemList>\n    <system>\n        <name>snes</name>\n    </system>\n</systemList>\n' > "$C"
+rr switch="$G" > "$W/o" 2>&1
+check "existing custom systems kept" has "$C" "<name>snes</name>"
+check "Curator's entry added next to them" [ "$(esde_override_state "$C" switch)" = curator ]
+check "custom file still valid XML" xmllint --noout "$C"
+printf '<?xml version="1.0"?>\n<systemList>\n    <system>\n        <name>switch</name>\n    </system>\n</systemList>\n' > "$W/own.xml"
+H2="$W/home2"; mkdir -p "$H2/custom_systems"; cp "$W/own.xml" "$H2/custom_systems/es_systems.xml"
+"$T/esde-roms.sh" -H "$H2" -r "$W/roms2" -c "$W/cache" --tool "$FT" switch="$G" > "$W/o" 2>&1
+check "your own switch system: falls back to base mode" has "$W/o" "using base mode"
+check "your own switch system untouched" cmp -s "$W/own.xml" "$H2/custom_systems/es_systems.xml"
+mkdir -p "$W/roms3/switch"; : > "$W/roms3/switch/game.nsp"
+"$T/esde-roms.sh" -H "$H2" -r "$W/roms3" --tool "$FT" switch="$G" > "$W/o" 2>&1
+check "system folder with someone else's files: refused" [ $? -ne 0 ] && [ -f "$W/roms3/switch/game.nsp" ] && [ ! -e "$W/roms3/switch/.curator-entries" ]
+mkdir -p "$W/roms4"; ln -s "$G" "$W/roms4/switch"; manifest_add romlink "$W/roms4/switch" "$G"
+"$T/esde-roms.sh" -H "$H2" -r "$W/roms4" --tool "$FT" -m base switch="$G" > "$W/o" 2>&1
+check "old whole-folder link replaced by entries" [ -d "$W/roms4/switch" ] && [ ! -L "$W/roms4/switch" ] && [ -f "$W/roms4/switch/.curator-entries" ]
+check "games folder still unchanged" [ "$(cd "$G" && find . -printf '%p %s %T@\n' | sort)" = "$before" ]
+rr -u switch > "$W/o" 2>&1
+check "-u removes the entries and folder" [ ! -e "$R/switch" ]
+check "-u removes Curator's custom system, keeps yours" [ "$(esde_override_state "$C" switch)" = none ] && has "$C" "<name>snes</name>"
 "$T/esde-roms.sh" -H "$H" -r "$R" "bad name=$G" > "$W/o" 2>&1
 check "bad system name refused" [ $? -ne 0 ]
-"$T/esde-roms.sh" -u -H "$H" -r "$R" snes n64 > "$W/o" 2>&1
-check "unlink removes the link" [ ! -e "$R/snes" ]
-check "unlink leaves real folders" [ -f "$R/n64/game.z64" ]
-check "unlink leaves the games folder" [ -d "$W/snes" ]
 
-echo "== esde-gamelist.sh"
-"$T/esde-roms.sh" -H "$H" -r "$R" switch="$G" > /dev/null 2>&1
+echo "== esde-gamelist.sh (Curator entries)"
+grep -q solo "$W/rscan" || cat >> "$W/rscan" <<EOF
+GROUP	01000000000a0000	Solo: The "Game" [01000000000A0000]	base v0, 1 file
+FILE	01000000000a0000	$G/solo.nsp	Base v0
+EOF
+rr switch="$G" > /dev/null 2>&1
+GL="$H/gamelists/switch/gamelist.xml"
+mkdir -p "$(dirname "$GL")"
+printf '<?xml version="1.0"?>\n<gameList>\n\t<game>\n\t\t<path>./old-layout/upd.nsp</path>\n\t\t<name>Old</name>\n\t</game>\n</gameList>\n' > "$GL"
+"$T/esde-gamelist.sh" -H "$H" -r "$R" sync switch > "$W/o" 2>&1
+check "sync names Curator entries" [ "$("$T/esde-gamelist.sh" -H "$H" -r "$R" list switch | grep 'Kart' | cut -f3)" = "Kart & Co" ]
+check "sync keeps punctuation in names" [ "$("$T/esde-gamelist.sh" -H "$H" -r "$R" list switch | grep 'Solo' | cut -f3)" = 'Solo: The "Game"' ]
+check "sync drops entries for files that are gone" not has "$GL" "old-layout"
+rr -u switch > /dev/null 2>&1
+rm -rf "$GL" "$W/cache"
+
+echo "== esde-gamelist.sh (plain folder)"
+G="$W/games-plain"; mkdir -p "$G" "$R"; rm -rf "$R/switch"; ln -s "$G" "$R/switch"
 GL="$H/gamelists/switch/gamelist.xml"
 mkdir -p "$G/Kart & Co [0100152000022000]"
 for f in "Kart & Co [0100152000022000]/base.nsp" "Kart & Co [0100152000022000]/upd.nsp" solo.nsp dlc.nsp old.nsp merged.nsp; do : > "$G/$f"; done
@@ -197,19 +277,29 @@ if [ "$(uname -m)" = x86_64 ] && command -v jq >/dev/null; then
 fi
 "$T/esde-install.sh" --no-esde -d "$A" --emulator "$U/dl/Eden-u.AppImage" > /dev/null 2>&1
 "$T/esde-install.sh" --no-esde --move -d "$A" --emulator "$U/dl/Ryujinx-u.AppImage" > /dev/null 2>&1
-"$T/esde-roms.sh" -H "$H" -r "$R" switch="$G" > /dev/null 2>&1
+cat > "$W/rscan" <<EOF
+GROUP	0100000000010000	Game [0100000000010000]	base v0, 2 files
+FILE	0100000000010000	$G/game.nsp	Base v0
+FILE	0100000000010000	$G/upd.nsp	Update v65536
+EOF
+: > "$G/upd.nsp"
+"$T/esde-roms.sh" -H "$H" -r "$R" -c "$U/cache" --tool "$FT" switch="$G" > /dev/null 2>&1
+mkdir -p "$U/cache/switch/0100000000010000"; printf 'big' > "$U/cache/switch/0100000000010000/merged.nsp"
 echo "ES-DE list" > "$R/systems.txt"; mkdir -p "$R/gc"; echo info > "$R/gc/systeminfo.txt"
 mkdir -p "$H/gamelists/switch"; echo '<gameList/>' > "$H/gamelists/switch/gamelist.xml"
 check "manifest records the changes" [ "$(wc -l < "$M")" -ge 5 ]
 "$T/esde-uninstall.sh" -n -H "$H" > "$W/o" 2>&1
-check "uninstall dry run: link still there" [ -L "$R/switch" ]
+check "uninstall dry run: entries still there" [ -f "$R/switch/Game [0100000000010000].sh" ]
+check "uninstall dry run: cache still there" [ -f "$U/cache/switch/0100000000010000/merged.nsp" ]
 check "uninstall dry run: emulator link still there" [ -L "$A/Eden-u.AppImage" ]
 check "uninstall dry run says it would remove the ROM folder" has "$W/o" "would: remove the ROM folder"
 check "uninstall dry run: manifest kept" [ -s "$M" ]
 "$T/esde-uninstall.sh" -H "$H" > "$W/o" 2>&1
 check "uninstall exits 0" [ $? -eq 0 ]
-check "ROM link removed" [ ! -e "$R/switch" ] && [ ! -L "$R/switch" ]
-check "game files untouched" [ -f "$G/game.nsp" ]
+check "game entries removed" [ ! -e "$R/switch" ]
+check "game files untouched" [ -f "$G/game.nsp" ] && [ -f "$G/upd.nsp" ]
+check "merged games cache deleted" [ ! -e "$U/cache/switch" ]
+check "custom systems file Curator created deleted" [ ! -e "$H/custom_systems/es_systems.xml" ]
 check "ROM folder (created by Curator, only ES-DE leftovers) removed" [ ! -e "$R" ]
 check "ROMDirectory restored" [ "$(esde_setting_get "$H/settings/es_settings.xml" ROMDirectory)" = "~/old" ]
 check "other settings kept" has "$H/settings/es_settings.xml" '<bool name="X" value="true" />'
@@ -223,16 +313,17 @@ check "ES-DE data kept" [ -f "$H/gamelists/switch/gamelist.xml" ]
 check "manifest emptied and removed" [ ! -e "$M" ]
 "$T/esde-uninstall.sh" -H "$H" > "$W/o" 2>&1
 check "second uninstall: nothing to do" has "$W/o" "Nothing recorded"
-# changed since: a repointed link and a user file in the ROM folder stay
-"$T/esde-roms.sh" -H "$H" -r "$R" switch="$G" > /dev/null 2>&1
-ln -sfn "$U/dl" "$R/switch"; : > "$R/my-notes.txt"
-esde_setting_set "$H/settings/es_settings.xml" string ROMDirectory "~/old"
-"$T/esde-roms.sh" -H "$H" -r "$R" snes="$G" > /dev/null 2>&1
+# changed since: your files in the ROM folder and entries folder stay
+"$T/esde-roms.sh" -H "$H" -r "$R" -c "$U/cache" --tool "$FT" switch="$G" > /dev/null 2>&1
+: > "$R/my-notes.txt"; : > "$R/switch/my-game.nsp"
+awk '/<\/systemList>/ { print "    <system>\n        <name>snes</name>\n    </system>" } { print }' "$H/custom_systems/es_systems.xml" > "$W/cs" && mv "$W/cs" "$H/custom_systems/es_systems.xml"
 "$T/esde-uninstall.sh" -H "$H" > "$W/o" 2>&1
-check "repointed link left alone" [ "$(readlink -f "$R/switch")" = "$U/dl" ]
-check "our other link removed" [ ! -e "$R/snes" ]
+check "Curator's entries removed" [ -z "$(find "$R/switch" -name '*.sh')" ]
+check "your file among them kept" [ -f "$R/switch/my-game.nsp" ]
 check "ROM folder with your files kept" [ -f "$R/my-notes.txt" ]
-check "kept things reported" has "$W/o" "now points elsewhere"
+check "custom systems: yours kept, Curator's removed" has "$H/custom_systems/es_systems.xml" "<name>snes</name>"
+check "custom systems: Curator's entry gone" [ "$(esde_override_state "$H/custom_systems/es_systems.xml" switch)" = none ]
+check "kept things reported" has "$W/o" "aren't Curator's"
 # purge, with a backup
 "$T/esde-uninstall.sh" --purge --backup "$U/backup.tar.gz" -H "$H" > "$W/o" 2>&1
 check "purge deletes the data folder" [ ! -e "$H" ]

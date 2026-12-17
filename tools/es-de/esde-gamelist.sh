@@ -6,7 +6,10 @@
 #        esde-gamelist.sh [options] clean <system>
 #        esde-gamelist.sh [options] set   <system> <path> <tag> [<value>]
 #
-#   sync   fills the system's gamelist from a Curator scan of its ROM folder
+#   sync   names the games in the system's gamelist. For a folder of
+#          Curator entries (esde-roms.sh) the names come from its index,
+#          and entries for files that are gone are dropped. For any other
+#          folder, it fills the gamelist from a Curator scan of it
 #          (the Curator tool whose tui.sh says "# curator-esde-system:
 #          <system>", e.g. nintendo-switch for switch). Each game gets its
 #          real name; for a game in its own folder ("Name [TITLEID]", see
@@ -214,24 +217,33 @@ check_not_running() {
     }
 }
 
-# find_scan_tool <system> - the tui.sh of the Curator tool for a system.
-find_scan_tool() {
-    local root t
-    for root in "${CURATOR_ROOT:-}/tools" "$ESDE_TOOL_DIR/.."; do
-        [ -d "$root" ] || continue
-        for t in "$root"/*/tui.sh; do
-            [ -f "$t" ] || continue
-            if grep -qE "^# curator-esde-system:.*\b$1\b" "$t" && grep -q '^# curator-tool-games: *yes' "$t"; then
-                printf '%s' "$t"; return 0
-            fi
-        done
-    done
-    return 1
-}
-
 # ---------------------------------------------------------------- commands
 
+# sync_managed - a folder esde-roms.sh made: its index (.curator-entries)
+# lists each entry with the game's title ID and name. Entries for files that
+# are gone (games removed, or the other mode's entries) are dropped.
+sync_managed() {
+    local ops entry id name n=0 dropped=0 kind p
+    ops="$(mktemp)"
+    while IFS=$'\t' read -r entry id name; do
+        case "$entry" in "#"*|"") continue ;; esac
+        [ "$NAMES" -eq 1 ] && op=SET || op=INIT
+        printf '%s\tgame\t./%s\tname\t%s\n' "$op" "$entry" "$name" >> "$ops"
+        printf 'DEL\t./%s\thidden\n' "$entry" >> "$ops"
+        n=$((n + 1))
+    done < "$SYS_DIR/.curator-entries"
+    while IFS=$'\t' read -r kind p _; do
+        [ -n "$p" ] || continue
+        case "$p" in /*) f="$p" ;; *) f="$SYS_DIR/${p#./}" ;; esac
+        [ -e "$f" ] || { printf 'DROP\t%s\n' "$p" >> "$ops"; dropped=$((dropped + 1)); }
+    done < <(gl_list "$GAMELIST")
+    echo "$n game(s) in Curator's $SYS entries$([ "$dropped" -eq 0 ] || echo "; $dropped old entr$([ "$dropped" -eq 1 ] && echo y || echo ies) for files that are gone removed")"
+    write_gamelist "$ops"; local rc=$?
+    rm -f "$ops"; return "$rc"
+}
+
 cmd_sync() {
+    [ -f "$SYS_DIR/.curator-entries" ] && { sync_managed; return; }
     local real scan tool ops kind a b c rel id gid f s prim dir n_games=0 n_hidden=0 n_folders=0 n_skipped=0
     [ -e "$SYS_DIR" ] || { echo "No $SYS folder in the ROM folder: $SYS_DIR (set it up with esde-roms.sh)" >&2; return 1; }
     real="$(readlink -f "$SYS_DIR")"
@@ -239,7 +251,7 @@ cmd_sync() {
     if [ -n "$FROM" ]; then
         cp "$FROM" "$scan"
     else
-        tool="$(find_scan_tool "$SYS")" || {
+        tool="$(esde_find_tool "$SYS")" || {
             echo "No Curator tool knows the $SYS system (a tui.sh with \"# curator-esde-system: $SYS\")." >&2
             rm -f "$scan" "$ops"; return 1; }
         echo "==> Scanning $(esde_tilde "$SYS_DIR") with $(basename "$(dirname "$tool")")"

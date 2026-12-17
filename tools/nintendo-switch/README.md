@@ -107,6 +107,13 @@
 > `tests/ncz_roundtrip.sh`). Checked on Mario Kart 8 Deluxe (base, update,
 > DLC, merged), both formats: every file comes back byte-identical.
 >
+> **switch-playable.sh** (Curator addition): given all of one game's files,
+> prints one file an emulator can boot: the file itself when there's only
+> one, else the game merged with switch-merge.sh into a cache folder
+> (`-c <dir>`, one subfolder per title ID), made once and reused until the
+> files change. The game's files are only read. The ES-DE tool's launchers
+> use it through `tui.sh --playable <cache> <file>...`.
+>
 > **switch-scan.sh** (Curator addition): lists every game file (NSP, NSZ,
 > XCI, XCZ) in a folder and its subfolders, grouped by game: each base
 > game with its updates and DLC, whatever folders they're in. Titles come

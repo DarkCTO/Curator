@@ -14,7 +14,8 @@ systems from Curator's game tools (see "Systems" below).
 | Script | What it does |
 | --- | --- |
 | `esde-install.sh` | Downloads the latest ES-DE AppImage (from ES-DE's own `latest_release.json`, MD5-checked) into `~/Applications`, leaving an up-to-date copy alone. `--emulator <AppImage>` links an emulator there (or `--move`s it) so ES-DE's emulator search finds it, e.g. `Eden*.AppImage` for the Switch. |
-| `esde-roms.sh` | Builds ES-DE's ROM folder out of links: `esde-roms.sh switch=~/Games/Switch` makes `~/ROMs/switch` a link to your folder and saves the ROM folder as ES-DE's `ROMDirectory` setting. A real folder with files in it is never replaced. `-u <system>` removes a link. |
+| `esde-roms.sh` | Gives ES-DE one entry per game: `esde-roms.sh switch=~/Games/Switch` fills `~/ROMs/switch` with a launcher per game (merge mode) or a link to each base game (`-m base`), and saves the ROM folder as ES-DE's `ROMDirectory` setting. Your games folder isn't changed. See "One entry per game" below. `-u <system>` removes the entries. |
+| `esde-launch.sh` | What a launcher runs: gets the game's playable file from its Curator tool (merging it on first start) and starts the emulator. `--prepare` only makes the playable file. |
 | `esde-uninstall.sh` | Undoes what the two scripts above did, from their record of it: removes the ROM folder links, the ROM folder if Curator created it (once only ES-DE's own leftovers are in it), the ES-DE AppImage it downloaded and the emulator links it made, moves emulators it moved back, and puts ES-DE's `ROMDirectory` back. Keeps ES-DE's data folder unless `--purge` (with `--backup <file.tar.gz>` to archive it first). |
 | `esde-gamelist.sh` | Manages `~/ES-DE/gamelists/<system>/gamelist.xml`. `sync` fills it from a Curator scan (below); `list`, `clean` (drop entries for files that are gone) and `set <path> <tag> [<value>]` (rename, hide, favorite...). |
 
@@ -25,22 +26,64 @@ screen in the menu has a Preview that runs it.
 
 `esde-install.sh` and `esde-roms.sh` record each change they make in
 `~/.config/curator/es-de-installed.tsv`: the AppImage they downloaded, each
-emulator link or move, each ROM folder link, a ROM folder they created, and
-the `ROMDirectory` value from before their first change. Uninstall (the
+emulator link or move, each folder of game entries, the custom `switch`
+system entry (and the custom systems file, if they created it), the merged
+games cache, a ROM folder they created, and the `ROMDirectory` value from
+before their first change. Uninstall (the
 menu's Uninstall screen, or `esde-uninstall.sh`) reverses exactly those
 records and nothing else:
 
-- game files are never touched: only links to them are removed;
+- game files are never touched: only Curator's entries (launchers, links)
+  and the merged copies in its cache are removed;
 - something changed since Curator made it (a link pointing elsewhere now,
   your own files in the ROM folder) is kept and reported;
 - an ES-DE copy that was already installed before Curator is not removed;
 - ES-DE's data folder (settings, gamelists, scraped media) stays unless you
   choose to delete it, and the menu offers a backup archive first.
 
+### One entry per game
+
+ES-DE lists every file in its system folder, but updates and DLC can't be
+started on their own. So `~/ROMs/switch` isn't your games folder or a link
+to it: it's a folder Curator fills with one entry per game (games with no
+base game aren't listed), from a scan by the system's Curator tool. Your
+games folder, its layout and its files are only ever read.
+
+- **Merge mode** (default): each entry is a small launcher,
+  `Mario Kart 8 Deluxe [0100152000022000].sh`. Starting it from ES-DE
+  asks the Switch tool for one playable file (`tui.sh --playable`, i.e.
+  `switch-playable.sh`): a game with a single file plays that file; a game
+  with an update or DLC gets them merged into one NSP with switch-merge,
+  once, in the cache folder (default `~/.cache/curator/es-de/switch/`), and
+  that merge is reused until the game's files change. Then Eden starts on
+  it (or Ryujinx, picked as the alternative emulator in ES-DE). The first
+  start of a game can take minutes and needs as much free space as the
+  game; a desktop notification says it's merging. The menu's "Prepare all
+  games now" does every merge ahead of time.
+  ES-DE runs the launchers because of a `switch` entry Curator adds to
+  `~/ES-DE/custom_systems/es_systems.xml` (your own entries there are kept;
+  if you already have your own `switch` entry, Curator uses base mode
+  instead of touching it).
+- **Base mode**: each entry is a link to the game's base file (a merged
+  file if there is one). It starts at once with ES-DE's own Eden command,
+  but without the update or DLC.
+
+Running it again brings the entries up to date: new games are added,
+entries for games that are gone are removed. Files in the folder that
+Curator didn't make are left alone. A whole-folder link made by an earlier
+version of this tool is replaced.
+
+Emulators are looked for where ES-DE looks: an installed `eden`/`Ryujinx`,
+then `Eden*.AppImage` / `*yujinx*.AppImage` in `~/Applications`,
+`~/AppImages`, `~/.local/share/applications`, `~/.local/bin`, `~/bin`, then
+Flatpak. Launch messages go to `<cache>/switch/launch.log`.
+
 ### Gamelist sync
 
-`esde-gamelist.sh sync switch` asks the Curator tool for the system to
-scan the system's folder, then:
+For Curator's entries, `esde-gamelist.sh sync switch` names each entry
+after its game and drops gamelist entries for files that are gone (such as
+those from an older layout). For a plain folder of game files (one
+Curator didn't make), it asks the system's Curator tool to scan it, then:
 
 - names each game (its real name, not the file name);
 - for a game in its own folder (`Name [TITLEID]`, as `switch-group.sh`
@@ -56,9 +99,8 @@ you changed are kept unless you pass `--names`. The previous file is kept as
 `gamelist.xml.bak`, and the scripts refuse to write while ES-DE is running,
 since ES-DE rewrites gamelists when it exits.
 
-ES-DE's `switch` system doesn't list compressed `.nsz`/`.xcz` files; sync
-points them out. Updates and DLC still have to be installed into the
-emulator itself, as ES-DE launches only the base game.
+Compressed `.nsz`/`.xcz` files can't be merged and ES-DE doesn't list them;
+decompress them with the Switch tool to include them.
 
 ## Systems
 

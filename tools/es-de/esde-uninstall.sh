@@ -4,8 +4,11 @@
 # Usage: esde-uninstall.sh [-n] [-H <ES-DE data dir>] [--purge [--backup <file>]]
 #
 # Reverses each change they recorded (see lib/esde.sh, "manifest"):
-#   - the system links in the ROM folder are removed (your game folders
-#     are only ever linked, never touched);
+#   - Curator's game entries in the ROM folder (launchers or links) are
+#     removed, with their folder; your games themselves are never touched;
+#   - Curator's system entries in ES-DE's custom_systems/es_systems.xml are
+#     removed (the file too, if Curator created it and nothing else is in
+#     it), and the merged games cache is deleted;
 #   - a ROM folder Curator created is removed once nothing but ES-DE's own
 #     leftovers are in it (systems.txt, system folders holding only
 #     systeminfo.txt); anything else in it is kept;
@@ -77,6 +80,29 @@ while IFS=$'\t' read -r link target; do
     fi
 done < <(rows romlink)
 
+echo "==> Curator's game entries"
+while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    if [ ! -d "$d" ] || [ -L "$d" ] || [ ! -f "$d/.curator-entries" ]; then forget romsys "$d"; continue; fi
+    cnt=0; other=0
+    while IFS= read -r -d '' f; do
+        if [ -L "$f" ] || { [ -f "$f" ] && head -n 3 "$f" | grep -q '^# curator-entry:'; }; then
+            cnt=$((cnt + 1)); act rm -f "$f"
+        elif [ "$(basename "$f")" != systeminfo.txt ]; then
+            other=$((other + 1))
+        fi
+    done < <(find "$d" -mindepth 1 -maxdepth 1 ! -name .curator-entries -print0)
+    if [ "$other" -eq 0 ]; then
+        say "remove $(esde_tilde "$d") ($cnt game entr$([ "$cnt" -eq 1 ] && echo y || echo ies); the games themselves stay where they are)"
+        act rm -f "$d/.curator-entries" "$d/systeminfo.txt"; act rmdir "$d"
+    else
+        say "remove $cnt game entr$([ "$cnt" -eq 1 ] && echo y || echo ies) from $(esde_tilde "$d")"
+        act rm -f "$d/.curator-entries"
+        keep "$(esde_tilde "$d"): $other file(s) in it aren't Curator's"
+    fi
+    forget romsys "$d"
+done < <(rows romsys)
+
 while IFS= read -r dir; do
     [ -n "$dir" ] || continue
     [ -d "$dir" ] || { forget romdir "$dir"; continue; }
@@ -87,6 +113,7 @@ while IFS= read -r dir; do
         if [ "$b" = systems.txt ] && [ -f "$e" ] && [ ! -L "$e" ]; then continue; fi
         if [ -d "$e" ] && [ ! -L "$e" ] && [ -z "$(find "$e" -mindepth 1 -maxdepth 1 ! -name systeminfo.txt -print -quit)" ]; then continue; fi
         if [ "$DRY" -eq 1 ] && [ -L "$e" ] && rows romlink | cut -f1 | grep -qxF "$e"; then continue; fi
+        if [ "$DRY" -eq 1 ] && [ -d "$e" ] && rows romsys | grep -qxF "$e"; then continue; fi
         others=$((others + 1))
     done < <(find "$dir" -mindepth 1 -maxdepth 1 -print0)
     if [ "$others" -eq 0 ]; then
@@ -117,6 +144,49 @@ if [ "$PURGE" -eq 0 ]; then
         forget setting "$file"
     done < <(rows setting)
 fi
+
+echo "==> ES-DE systems"
+while IFS= read -r key; do
+    [ -n "$key" ] || continue
+    file="${key%:*}"; sys="${key##*:}"
+    if [ "$(esde_override_state "$file" "$sys")" = curator ]; then
+        say "remove Curator's $sys entry from $(esde_tilde "$file")"
+        act esde_override_remove "$file" "$sys"
+    fi
+    forget customsys "$key"
+done < <(rows customsys)
+while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    if [ -f "$file" ] && { esde_override_empty "$file" || [ "$DRY" -eq 1 ]; }; then
+        if [ "$DRY" -eq 1 ] && ! esde_override_empty "$file" \
+            && [ -n "$(awk -v m="$CURATOR_OVERRIDE_MARK" '/<system>/ { s = 1; o = 0 } s && index($0, m) { o = 1 } /<\/system>/ { if (!o) print "x"; s = 0 }' "$file")" ]; then
+            keep "$(esde_tilde "$file"): it has your own entries"
+        else
+            say "delete $(esde_tilde "$file") (Curator created it)"
+            act rm -f "$file"
+            [ "$DRY" -eq 1 ] || rmdir "$(dirname "$file")" 2>/dev/null || true
+        fi
+    elif [ -f "$file" ]; then
+        keep "$(esde_tilde "$file"): it has your own entries"
+    fi
+    forget customfile "$file"
+done < <(rows customfile)
+
+echo "==> Merged games cache"
+while IFS= read -r c; do
+    [ -n "$c" ] || continue
+    if [ -d "$c" ]; then
+        size="$(du -sh "$c" 2>/dev/null | cut -f1)"
+        say "delete the merged games in $(esde_tilde "$c") ($size; made from your files, which stay)"
+        if [ "$DRY" -eq 0 ]; then
+            find "$c" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended -regex '.*/[0-9a-f]{16}' -exec rm -rf -- {} +
+            rm -f "$c/launch.log"
+            rmdir "$c" 2>/dev/null || keep "$(esde_tilde "$c"): other files are in it"
+            rmdir "$(dirname "$c")" 2>/dev/null || true
+        fi
+    fi
+    forget cache "$c"
+done < <(rows cache)
 
 echo "==> ES-DE"
 while IFS= read -r f; do

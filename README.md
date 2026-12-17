@@ -68,9 +68,10 @@ non-interactive calls:
   Curator scans again.
 
 **Frontends**: emulator front ends set up from your library, starting with
-ES-DE (`tools/es-de`): it installs ES-DE, links your game folders into its
-ROM folder (files never move) and keeps its gamelists named and tidy
-(updates and DLC hidden, game folders launching their game). Uninstalling
+ES-DE (`tools/es-de`): it installs ES-DE, gives it one entry per game made
+from your game folders without changing them (a launcher that merges the
+game's base, update and DLC on first start, or a link to the base game),
+and keeps its gamelists named. Uninstalling
 reverses exactly what it set up. A front end
 tool adds `# curator-tool-frontend: yes` to its `tui.sh` header. A game
 tool that maps to an ES-DE system adds `# curator-esde-system: <system>`
@@ -84,5 +85,5 @@ its own README.
 
 | Tool | What it does |
 | --- | --- |
-| [`es-de`](tools/es-de/README.md) | Sets up the ES-DE emulator front end: `esde-install.sh` installs or updates ES-DE and links emulator AppImages where it finds them, `esde-roms.sh` builds its ROM folder from links to your game folders, `esde-gamelist.sh` syncs, cleans and edits its gamelists from Curator scans, and `esde-uninstall.sh` undoes all of it (keeping ES-DE's data unless asked). Scraping from ScreenScraper is planned. |
+| [`es-de`](tools/es-de/README.md) | Sets up the ES-DE emulator front end: `esde-install.sh` installs or updates ES-DE and links emulator AppImages where it finds them, `esde-roms.sh` gives it one entry per game (a launcher that merges base, update and DLC on first start, or a link to the base game) without changing your game folders, `esde-gamelist.sh` syncs, cleans and edits its gamelists from Curator scans, and `esde-uninstall.sh` undoes all of it (keeping ES-DE's data unless asked). Scraping from ScreenScraper is planned. |
 | [`nintendo-switch`](tools/nintendo-switch/README.md) | Nintendo Switch utilities. `switch-scan.sh` lists game files (NSP/NSZ/XCI/XCZ) grouped by game, `switch-check.sh` shows everything inside one (titles, names, tickets, NCAs, sections, problems; `-V` verifies hashes), and `switch-group.sh` / `switch-ungroup.sh` move files into a folder per game and back. `switch-merge.sh` merges base game + update + DLC files (`.nsp`/`.xci`) into one installable NSP per title. `switch-split.sh` splits files holding several titles into one NSP per title. `switch-decrypt.sh` decrypts the NCAs inside NSP/XCI files with your keys and `switch-encrypt.sh` restores the exact original. `switch-compress.sh` compresses NSP/XCI to NSZ/XCZ and `switch-decompress.sh` turns them back, with their own implementation (no nsz needed); like merge, it has a fast compiled path and `--pure-bash`. Requires your own `prod.keys`. Build the fast path once with `make -C tools/nintendo-switch/src/smtool` (needs OpenSSL and zstd dev headers), or run either script with `--pure-bash`. |

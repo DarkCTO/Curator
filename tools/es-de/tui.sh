@@ -9,8 +9,10 @@
 #   Setup        app folder, ES-DE data folder, ROM folder, logs
 #   Install      download or update ES-DE; put emulator AppImages where
 #                ES-DE finds them (esde-install.sh)
-#   ROM folders  ES-DE's ROM folder made of links to your game folders,
-#                one per system (esde-roms.sh)
+#   ROM folders  one ES-DE entry per game, made from your game folders
+#                without changing them (esde-roms.sh): a launcher that
+#                merges base, update and DLC on first start, or a link to
+#                the base game
 #   Gamelists    fill a system's gamelist from a Curator scan, clean it,
 #                hide/favorite/rename entries (esde-gamelist.sh)
 #   Scrape       game metadata and media from ScreenScraper (not yet: it
@@ -47,6 +49,8 @@ CONF="$CONF_DIR/es-de.conf"
 APP_DIR="$HOME/Applications"
 DATA_DIR=""          # empty: ES-DE's default (~/ES-DE or $ESDE_APPDATA_DIR)
 ROM_DIR=""           # empty: ES-DE's ROMDirectory setting, else ~/ROMs
+ENTRY_MODE=merge     # merge: one launcher per game (merged on first start); base: links
+CACHE_DIR=""         # empty: ${XDG_CACHE_HOME:-~/.cache}/curator/es-de
 declare -A SYS_DIR=()   # per system; empty: the game tool's games folder
 
 load_settings() {
@@ -57,6 +61,8 @@ load_settings() {
             APP_DIR)  [ -n "$value" ] && APP_DIR="$value" ;;
             DATA_DIR) DATA_DIR="$value" ;;
             ROM_DIR)  ROM_DIR="$value" ;;
+            ENTRY_MODE) [ "$value" = base ] && ENTRY_MODE=base || ENTRY_MODE=merge ;;
+            CACHE_DIR) CACHE_DIR="$value" ;;
             SYS_*)    [[ "${key#SYS_}" =~ ^[a-z0-9_-]+$ ]] && SYS_DIR[${key#SYS_}]="$value" ;;
         esac
     done < "$CONF"
@@ -65,7 +71,8 @@ save_settings() {
     local s
     mkdir -p "$CONF_DIR"
     {
-        printf 'APP_DIR=%s\nDATA_DIR=%s\nROM_DIR=%s\n' "$APP_DIR" "$DATA_DIR" "$ROM_DIR"
+        printf 'APP_DIR=%s\nDATA_DIR=%s\nROM_DIR=%s\nENTRY_MODE=%s\nCACHE_DIR=%s\n' \
+            "$APP_DIR" "$DATA_DIR" "$ROM_DIR" "$ENTRY_MODE" "$CACHE_DIR"
         for s in "${!SYS_DIR[@]}"; do [ -n "${SYS_DIR[$s]}" ] && printf 'SYS_%s=%s\n' "$s" "${SYS_DIR[$s]}"; done
     } > "$CONF"
 }
@@ -74,6 +81,7 @@ data_dir() { if [ -n "$DATA_DIR" ]; then esde_expand "$DATA_DIR"; else esde_home
 settings_file() { printf '%s/settings/es_settings.xml' "$(data_dir)"; }
 rom_dir() { if [ -n "$ROM_DIR" ]; then esde_expand "$ROM_DIR"; else esde_rom_dir "$(settings_file)"; fi; }
 common_args() { COMMON=(-H "$(data_dir)" -r "$(rom_dir)"); }
+cache_dir() { if [ -n "$CACHE_DIR" ]; then esde_expand "$CACHE_DIR"; else printf '%s/curator/es-de' "${XDG_CACHE_HOME:-$HOME/.cache}"; fi; }
 
 # ---------------------------------------------------------------- systems
 
@@ -105,9 +113,12 @@ sys_folder() {
 
 # link_state <system> - how the system's ROM folder entry looks now.
 link_state() {
-    local l; l="$(rom_dir)/$1"
-    if [ -L "$l" ]; then printf 'linked -> %s' "$(tui_tilde "$(readlink "$l")")"
-    elif [ -d "$l" ]; then printf 'a real folder'
+    local l n; l="$(rom_dir)/$1"
+    if [ -f "$l/.curator-entries" ]; then
+        n="$(grep -vc '^#' "$l/.curator-entries")"
+        printf '%s game(s), %s mode' "$n" "$(sed -n '1s/.* mode=\([a-z]*\).*/\1/p' "$l/.curator-entries")"
+    elif [ -L "$l" ]; then printf 'old whole-folder link: set up again'
+    elif [ -d "$l" ]; then printf 'a folder that is not Curator'"'"'s'
     else printf 'not set up'; fi
 }
 
@@ -200,7 +211,7 @@ setup_screen() {
             app)  pick_setting_dir APP_DIR "App folder" "~/Applications"; [ -n "$APP_DIR" ] || APP_DIR="~/Applications"; save_settings ;;
             data) pick_setting_dir DATA_DIR "ES-DE data folder" "~/ES-DE" ;;
             rom)  pick_setting_dir ROM_DIR "ES-DE ROM folder" "ES-DE's setting, else ~/ROMs" ;;
-            logs) logs_menu "Logs" install roms gamelist uninstall ;;
+            logs) logs_menu "Logs" install roms prepare gamelist uninstall ;;
         esac
     done
 }
@@ -276,31 +287,58 @@ Go back to the folder $(basename "$(dirname "${SYS_TOOL[$s]}")") uses, or choose
     SYS_DIR[$s]="$d"; save_settings
 }
 
+prepare_all() {   # prepare_all <system> - runs every launcher with --prepare
+    local d f n=0 bad=0
+    d="$(rom_dir)/$1"
+    for f in "$d"/*.sh; do
+        [ -f "$f" ] || continue
+        n=$((n + 1))
+        echo "==> $(basename "$f" .sh)"
+        if bash "$f" --prepare; then :; else bad=$((bad + 1)); fi
+    done
+    echo "$n game(s) checked, $((n - bad)) ready$([ "$bad" -eq 0 ] || echo ", $bad failed (see above)")."
+    [ "$bad" -eq 0 ]
+}
+
 roms_screen() {
-    local choice s d
+    local choice s d mode
     while true; do
         discover_systems
+        if [ "$ENTRY_MODE" = merge ]; then mode="Merge: one launcher per game; base, update and DLC merged on first start"
+        else mode="Base: one link per game to its base file (no update or DLC)"; fi
         local -a items=()
         for s in "${SYSTEMS[@]}"; do
             d="$(sys_folder "$s")"
             items+=("$s" "$(printf '%-8s %s  [%s]' "$s:" "$([ -n "$d" ] && tui_tilde "$d" || echo "(no folder: choose one)")" "$(link_state "$s")")")
         done
-        items+=("preview" ">> Preview: what will be linked (nothing is changed)"
-                "run"     ">> Link the system folders into $(tui_tilde "$(rom_dir)")"
-                "unlink"  "   Remove the links"
+        items+=("mode"    "Entries: $mode"
+                "cache"   "Cache:   $(tui_tilde "$(cache_dir)") (merged games, $(df -h --output=avail "$(d="$(cache_dir)"; while [ ! -d "$d" ]; do d="$(dirname "$d")"; done; echo "$d")" | tail -n1 | tr -d ' ') free)"
+                "preview" ">> Preview: the entries ES-DE will list (nothing is changed)"
+                "run"     ">> Make the entries in $(tui_tilde "$(rom_dir)")"
+                "prep"    ">> Prepare all games now (merge them ahead of the first start)"
+                "unlink"  "   Remove Curator's entries"
                 "logs"    "   Logs of past runs")
-        choice="$(tui_menu "ROM folders" "ES-DE's ROM folder $(tui_tilde "$(rom_dir)") gets one link per system pointing at your games folder, so files never move. Pick a system to change its folder." "${items[@]}")" || return
+        choice="$(tui_menu "ROM folders" "ES-DE lists one entry per game, made in its ROM folder $(tui_tilde "$(rom_dir)"); updates and DLC aren't listed on their own. Your games folders aren't changed. Pick a system to choose its games folder." "${items[@]}")" || return
         roms_args
         common_args
+        local -a margs=(-m "$ENTRY_MODE" -c "$(cache_dir)")
         case "$choice" in
-            preview) show_preview "ROM folders preview" "$ROMS_SH" -n "${COMMON[@]}" "${ROMS_ARGS[@]}" ;;
+            mode)  [ "$ENTRY_MODE" = merge ] && ENTRY_MODE=base || ENTRY_MODE=merge; save_settings ;;
+            cache) pick_setting_dir CACHE_DIR "Cache for merged games (needs about as much space as the games)" "~/.cache/curator/es-de" ;;
+            preview) show_preview "ROM folders preview" "$ROMS_SH" -n "${COMMON[@]}" "${margs[@]}" "${ROMS_ARGS[@]}" ;;
             run)
                 [ "${#ROMS_ARGS[@]}" -gt 0 ] || { tui_msg "ROM folders" "No system has a games folder yet."; continue; }
-                run_job "Link ROM folders" roms "$ROMS_SH" "${COMMON[@]}" "${ROMS_ARGS[@]}" ;;
+                run_job "Make entries" roms "$ROMS_SH" "${COMMON[@]}" "${margs[@]}" "${ROMS_ARGS[@]}" ;;
+            prep)
+                for s in "${SYSTEMS[@]}"; do
+                    ls "$(rom_dir)/$s/"*.sh >/dev/null 2>&1 || continue
+                    tui_yesno "Prepare games" "Merge every $s game now, so they start right away later? This can take a long time and needs about as much free space in $(tui_tilde "$(cache_dir)") as the games themselves." "Prepare" "Cancel" || continue
+                    run_job "Prepare $s games" prepare prepare_all "$s"
+                done ;;
             unlink)
-                tui_yesno "Remove links" "Remove the system links from $(tui_tilde "$(rom_dir)")? Your game files aren't touched." "Remove" "Cancel" || continue
-                run_job "Remove ROM links" roms "$ROMS_SH" -u "${COMMON[@]}" "${SYSTEMS[@]}" ;;
-            logs) logs_menu "ROM folder logs" roms ;;
+                tui_yesno "Remove entries" "Remove Curator's entries from $(tui_tilde "$(rom_dir)")? Your games aren't touched." "Remove" "Cancel" || continue
+                run_job "Remove entries" roms "$ROMS_SH" -u "${COMMON[@]}" "${SYSTEMS[@]}" ;;
+            logs) logs_menu "ROM folder logs" roms prepare ;;
             *) system_folder_menu "$choice" ;;
         esac
     done
@@ -353,7 +391,7 @@ gamelist_screen() {   # gamelist_screen <system>
         common_args
         gl="$(data_dir)/gamelists/$s/gamelist.xml"
         choice="$(tui_menu "Gamelist: $s" "$(tui_tilde "$gl")$([ -f "$gl" ] || echo " (not created yet)")
-Sync names each game, links game folders to their game file, and hides updates and DLC. Your own edits are kept. Quit ES-DE before changing gamelists." \
+Sync gives each game entry its real name and drops entries for games that are gone. Your own edits (favorites, ratings, scraped data) are kept. Quit ES-DE before changing gamelists." \
             "preview" ">> Preview sync: what would change (nothing is changed)" \
             "sync"    ">> Sync from a scan of $(tui_tilde "$(rom_dir)/$s")" \
             "cpre"    ">> Preview clean: entries for files that are gone" \
@@ -452,7 +490,7 @@ main() {
 ES-DE: $([ -n "$app" ] && tui_tilde "$app" || echo "not installed")   ROM folder: $(tui_tilde "$(rom_dir)")" \
             "Setup"     "App folder, ES-DE data folder, ROM folder, logs" \
             "Install"   "Install or update ES-DE; add emulator AppImages" \
-            "ROMs"      "ROM folders: link your game folders in, one per system" \
+            "ROMs"      "ROM folders: one entry per game, from your game folders" \
             "Gamelists" "Name games, link game folders, hide updates and DLC" \
             "Scrape"    "Game metadata and media from ScreenScraper (planned)" \
             "Launch"    "Start ES-DE" \
