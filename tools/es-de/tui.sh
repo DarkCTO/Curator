@@ -139,12 +139,18 @@ discover_systems() {
 }
 
 # sys_folder <system> - the games folder for a system: this tool's setting,
-# else the game tool's own games folder.
+# else the folder Other systems found, else the game tool's games folder -
+# narrowed to the system's own subfolder when it has one (ROMS/switch,
+# ROMS/nes: named after the ES-DE system), so each system's scan only sees
+# its own games.
 sys_folder() {
-    if [ -n "${SYS_DIR[$1]:-}" ]; then printf '%s' "${SYS_DIR[$1]}"
-    elif [ -n "${SYS_FOUND[$1]:-}" ]; then printf '%s' "${SYS_FOUND[$1]}"
-    elif [ -n "${SYS_TOOL[$1]:-}" ]; then bash "${SYS_TOOL[$1]}" --games-dir 2>/dev/null | head -n1
-    fi
+    local d sub
+    if [ -n "${SYS_DIR[$1]:-}" ]; then printf '%s' "${SYS_DIR[$1]}"; return; fi
+    if [ -n "${SYS_FOUND[$1]:-}" ]; then printf '%s' "${SYS_FOUND[$1]}"; return; fi
+    [ -n "${SYS_TOOL[$1]:-}" ] || return 0
+    d="$(bash "${SYS_TOOL[$1]}" --games-dir 2>/dev/null | head -n1)"
+    [ -n "$d" ] || return 0
+    if sub="$(esde_system_subdir "$(esde_expand "$d")" "$1")"; then printf '%s' "$sub"; else printf '%s' "$d"; fi
 }
 
 # link_state <system> - how the system's ROM folder entry looks now.

@@ -148,10 +148,30 @@ save_settings() {
 }
 
 # games_dir - the default folder of every job: Setup's, else Curator's.
+# system_subdir <folder> <system> - the system's own folder inside a main
+# ROM folder: a subfolder named after its ES-DE system (<name> in ES-DE's
+# es_systems.xml), any case, directly inside or one level down (ROMS/switch,
+# ROMS/Nintendo/switch); the folder itself when it's named so. Fails if none.
+system_subdir() {
+    local root="${1%/}" sys="$2" d depth
+    [ -d "$root" ] || return 1
+    [ "$(basename "$root" | tr 'A-Z' 'a-z')" = "$sys" ] && { printf '%s' "$root"; return 0; }
+    for depth in 1 2; do
+        d="$(find -L "$root" -mindepth "$depth" -maxdepth "$depth" -type d -iname "$sys" ! -path '*/.*' -print 2>/dev/null | LC_ALL=C sort | head -n1)"
+        [ -n "$d" ] && { printf '%s' "$d"; return 0; }
+    done
+    return 1
+}
+
+# games_dir - the games folder (this tool's, else Curator's), narrowed to
+# its switch subfolder when it's a main ROM folder holding one
 games_dir() {
-    if [ -n "$GAMES_DIR" ]; then printf '%s' "$GAMES_DIR"
-    elif [ -n "${CURATOR_GAMES_DIR:-}" ]; then printf '%s' "$CURATOR_GAMES_DIR"
+    local d="" sub
+    if [ -n "$GAMES_DIR" ]; then d="$GAMES_DIR"
+    elif [ -n "${CURATOR_GAMES_DIR:-}" ]; then d="$CURATOR_GAMES_DIR"
     fi
+    [ -n "$d" ] || return 0
+    if sub="$(system_subdir "${d/#\~/$HOME}" switch)"; then printf '%s' "$sub"; else printf '%s' "$d"; fi
 }
 
 # job_in <setting> - a job's input folder: its own setting, else the games folder.
@@ -1208,7 +1228,9 @@ case "${1:-}" in
         shift
         load_settings
         job_args
-        exec "$SCAN_SH" --curator "${JOB_ARGS[@]}" "$@" ;;
+        # a main ROM folder: just its switch subfolder, if it has one
+        dirs=(); for a in "$@"; do if sub="$(system_subdir "$a" switch)"; then dirs+=("$sub"); else dirs+=("$a"); fi; done
+        exec "$SCAN_SH" --curator "${JOB_ARGS[@]}" "${dirs[@]}" ;;
     --game)
         shift
         [ $# -ge 4 ] || { echo "usage: tui.sh --game <id> <name> <summary> <file>..." >&2; exit 1; }

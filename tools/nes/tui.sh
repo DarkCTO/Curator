@@ -52,10 +52,29 @@ load_settings() {
     done < "$CONF"
 }
 save_settings() { mkdir -p "$CONF_DIR"; printf 'GAMES_DIR=%s\n' "$GAMES_DIR" > "$CONF"; }
+# system_subdir <folder> <system> - the system's own folder inside a main
+# ROM folder: a subfolder named after its ES-DE system (<name> in ES-DE's
+# es_systems.xml), any case, directly inside or one level down (ROMS/nes,
+# ROMS/Nintendo/nes); the folder itself when it's named so. Fails if none.
+system_subdir() {
+    local root="${1%/}" sys="$2" d depth
+    [ -d "$root" ] || return 1
+    [ "$(basename "$root" | tr 'A-Z' 'a-z')" = "$sys" ] && { printf '%s' "$root"; return 0; }
+    for depth in 1 2; do
+        d="$(find -L "$root" -mindepth "$depth" -maxdepth "$depth" -type d -iname "$sys" ! -path '*/.*' -print 2>/dev/null | LC_ALL=C sort | head -n1)"
+        [ -n "$d" ] && { printf '%s' "$d"; return 0; }
+    done
+    return 1
+}
+
+# games_dir - the games folder (this tool's, else Curator's), narrowed to
+# its nes subfolder when it's a main ROM folder holding one
 games_dir() {
-    local d=""
+    local d="" sub
     if [ -n "$GAMES_DIR" ]; then d="$GAMES_DIR"; elif [ -n "${CURATOR_GAMES_DIR:-}" ]; then d="$CURATOR_GAMES_DIR"; fi
-    printf '%s' "${d/#\~/$HOME}"
+    d="${d/#\~/$HOME}"
+    [ -n "$d" ] || return 0
+    if sub="$(system_subdir "$d" nes)"; then printf '%s' "$sub"; else printf '%s' "$d"; fi
 }
 dat_label() {
     if nes_dat_ready 2>/dev/null; then echo "No-Intro list $(nes_dat_version)"; else echo "no No-Intro list yet (Setup)"; fi
@@ -212,7 +231,11 @@ Games folder: $(if [ -n "$(games_dir)" ]; then tui_tilde "$(games_dir)"; else ec
 }
 
 case "${1:-}" in
-    --scan) shift; exec "$SCAN_SH" --curator "$@" ;;
+    --scan)
+        shift
+        # a main ROM folder: just its nes subfolder, if it has one
+        dirs=(); for a in "$@"; do if sub="$(system_subdir "$a" nes)"; then dirs+=("$sub"); else dirs+=("$a"); fi; done
+        exec "$SCAN_SH" --curator "${dirs[@]}" ;;
     --games-dir) load_settings; games_dir; echo; exit 0 ;;
     --game)
         shift

@@ -136,6 +136,12 @@ check "--scan is the Curator scan" grep -q "^GROUP	$A_ID	Game A (USA)	" "$W/t"
 CURATOR_GAMES_DIR="$G" bash "$T/tui.sh" --games-dir > "$W/t"
 check "--games-dir: Curator's games folder by default" [ "$(cat "$W/t")" = "$G" ]
 
+M="$W/main"; mkdir -p "$M/Nes" "$M/snes"
+cp "$W/src/Game A (USA).nes" "$M/Nes/"; cp "$W/src/Game B (Europe).nes" "$M/snes/stray.nes"
+CURATOR_GAMES_DIR="$M" bash "$T/tui.sh" --games-dir > "$W/t"
+check "--games-dir: a main ROM folder narrows to its nes subfolder" [ "$(cat "$W/t")" = "$M/Nes" ]
+bash "$T/tui.sh" --scan "$M" > "$W/t" 2>&1
+check "--scan of a main ROM folder: only its nes subfolder" grep -q "	$M/Nes/" "$W/t" && not grep -q "$M/snes" "$W/t"
 echo
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

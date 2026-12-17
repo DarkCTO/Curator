@@ -165,6 +165,22 @@ esde_is_base() { [[ "$1" != Update* && "$1" != DLC* ]]; }
 # esde_is_titleid <id> - a 16-digit title ID (Switch), shown in entry names
 esde_is_titleid() { [[ "$1" =~ ^[0-9A-Fa-f]{16}$ ]]; }
 
+# esde_system_subdir <folder> <system> - the system's own folder inside a
+# main games folder: a subfolder named after the ES-DE system (its <name> in
+# es_systems.xml: nes, snes, switch, ...; any case), directly inside or one
+# level further down (e.g. ROMS/nes, ROMS/Nintendo/nes). Fails when there's
+# none; the folder itself counts when it's named after the system.
+esde_system_subdir() {
+    local root="${1%/}" sys="$2" d depth
+    [ -d "$root" ] || return 1
+    [ "$(basename "$root" | tr 'A-Z' 'a-z')" = "$sys" ] && { printf '%s' "$root"; return 0; }
+    for depth in 1 2; do
+        d="$(find -L "$root" -mindepth "$depth" -maxdepth "$depth" -type d -iname "$sys" ! -path '*/.*' -print 2>/dev/null | LC_ALL=C sort | head -n1)"
+        [ -n "$d" ] && { printf '%s' "$d"; return 0; }
+    done
+    return 1
+}
+
 # esde_safe_name <name> - a game name usable as a file name.
 esde_safe_name() {
     local s="$1"

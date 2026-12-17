@@ -32,6 +32,11 @@ check "other settings kept" [ "$(grep -c name= "$S")" -eq 3 ]
 check "setting read back" [ "$(esde_setting_get "$S" ROMDirectory)" = "~/new" ]
 check "ROM dir expands ~" [ "$(esde_rom_dir "$S")" = "$HOME/new" ]
 check "ROM dir default" [ "$(esde_rom_dir "$W/none.xml")" = "$HOME/ROMs" ]
+mkdir -p "$W/main/NES" "$W/main/Nintendo/snes" "$W/main/.hidden/psx" "$W/main/switch"
+check "system subfolder: named after the ES-DE system, any case" [ "$(esde_system_subdir "$W/main" nes)" = "$W/main/NES" ]
+check "system subfolder: one level further down" [ "$(esde_system_subdir "$W/main/" snes)" = "$W/main/Nintendo/snes" ]
+check "system subfolder: hidden folders skipped, none found" not esde_system_subdir "$W/main" psx
+check "system subfolder: the folder itself when named so" [ "$(esde_system_subdir "$W/main/switch" switch)" = "$W/main/switch" ]
 
 echo "== esde-install.sh"
 mkdir -p "$W/rel" "$W/apps"
