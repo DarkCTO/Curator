@@ -7,8 +7,8 @@ Curator automates cataloging all of your digital media. Curator decides
 ## Status
 
 Early setup. The first tool is `switch`, for Nintendo Switch games. Right
-now it has one job, `switch-merge` (merge base game + update + DLC into one
-NSP per game). Cataloging itself isn't built yet.
+now it has two jobs: `switch-merge` (merge base game + update + DLC into one
+NSP per game) and `switch-compress` (NSP/XCI ⇄ NSZ/XCZ, wrapping nsz). Cataloging itself isn't built yet.
 
 ## Running Curator
 
@@ -40,4 +40,4 @@ its own README.
 
 | Tool | What it does |
 | --- | --- |
-| [`switch`](tools/switch/README.md) | Nintendo Switch utilities. Currently `switch-merge.sh`, which merges Nintendo Switch base game + update + DLC files (`.nsp`/`.xci`) into one installable NSP per title. Requires your own `prod.keys`. Build the fast path once with `make -C tools/switch/src/smtool`, or run with `--pure`. |
+| [`switch`](tools/switch/README.md) | Nintendo Switch utilities. `switch-merge.sh` merges base game + update + DLC files (`.nsp`/`.xci`) into one installable NSP per title. `switch-compress.sh` compresses to NSZ/XCZ and back (wraps nsz; `--pure-bash` needs no nsz). Requires your own `prod.keys`. Build the fast path once with `make -C tools/switch/src/smtool`, or run with `--pure`. |

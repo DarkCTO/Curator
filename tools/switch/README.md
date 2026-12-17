@@ -7,6 +7,19 @@
 > build them from source (see "Requirements" in README.md); the hactool
 > patch is still in `bin/patches/`.
 >
+> **switch-compress.sh** (Curator addition): compresses NSP→NSZ and
+> XCI→XCZ, or decompresses with `-D`, one output per input. By default it
+> wraps [nsz](https://github.com/nicoboss/nsz), which must be installed
+> (Arch: `pacman -S nsz`). `--pure-bash` (alias `--pure`) uses this tool's
+> own implementation in `lib/ncz.sh` instead: bash, dd, xxd, openssl and the
+> `zstd` CLI, with no Python or nsz. It's much slower, the same trade-off as
+> switch-merge's `--pure`. It writes nsz-compatible solid NSZs and reads both
+> solid and block NSZs, but handles NSP/NSZ only, not XCI/XCZ. Options follow
+> nsz: `-l` level (default 18), `-L` long mode, `-K` keep delta fragments
+> (dropped by default, like nsz), `-V` verify, `-w` overwrite, `-t` threads,
+> `-o` output dir, `-k` keys. `tests/ncz_roundtrip.sh` tests the pure-bash
+> path end to end on a synthetic NSP built at runtime (needs your keys).
+>
 > **Test fixtures:** only the synthetic BKTR fixtures are in git. The ones
 > taken from real games (cnmt, NACP, Control NCA/RomFs, ticket, headers)
 > stay local and git-ignored; `tests/run.sh` skips their tests when

@@ -1,0 +1,266 @@
+#!/usr/bin/env bash
+# tests/ncz_roundtrip.sh - end-to-end test of switch-compress.sh --pure-bash
+# on a SYNTHETIC NSP built at runtime (no game data involved).
+#
+# Builds encrypted NCAs that exercise every path in lib/ncz.sh:
+#   A  Program NCA, standard crypto (key area), first section at 0x4000
+#   B  Program NCA, titlekey crypto (ticket in the NSP), first section at
+#      0x0C00 (before 0x4000), second section BKTR with two subsection
+#      counters plus the tail (subsection table) range
+#   C  Data NCA (delta fragment): dropped unless -K
+#   D  .cnmt.nca: copied as-is
+# then compresses with --pure-bash (with and without -K, with -V),
+# decompresses again, and checks:
+#   - with -K the round trip is byte-identical to the original NSP
+#   - without -K the delta fragment is gone and everything else survives
+#   - the NCZ zstd stream really holds the DECRYPTED plaintext
+#   - a block-compressed NCZ (NCZBLOCK, like nsz -B makes) decompresses
+#     correctly, including a block stored uncompressed
+#
+# Needs real keys (header_key, key_area_key_application_02, titlekek_02),
+# by default ~/.switch/prod.keys; skips if they're missing.
+#
+# Run: bash tests/ncz_roundtrip.sh [keys_file]
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+KEYS="${1:-$HOME/.switch/prod.keys}"
+for k in header_key key_area_key_application_02 titlekek_02; do
+    grep -q "^$k\s*=" "$KEYS" 2>/dev/null || { echo "SKIP: $k not found in $KEYS"; exit 0; }
+done
+for t in xxd openssl zstd sha256sum; do
+    command -v "$t" >/dev/null || { echo "SKIP: $t not installed"; exit 0; }
+done
+
+source "$SCRIPT_DIR/lib/binfmt.sh"
+source "$SCRIPT_DIR/lib/nca_header.sh"
+source "$SCRIPT_DIR/lib/pfs0.sh"
+source "$SCRIPT_DIR/lib/ncz.sh"
+
+W="$(mktemp -d)"
+trap 'rm -rf "$W"' EXIT
+PASS=0; FAIL=0
+ok()   { echo "PASS: $1"; PASS=$((PASS + 1)); }
+bad()  { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
+key()  { grep -m1 -oP "^$1\s*=\s*\K[0-9a-fA-F]+" "$KEYS" | tr 'A-F' 'a-f' | cut -c1-"${2:-32}"; }
+
+# set_hex <varname> <byte_offset> <hex> - overwrite bytes in a hex string.
+set_hex() {
+    local -n _set_hex_ref="$1"
+    _set_hex_ref="${_set_hex_ref:0:$(( $2 * 2 ))}$3${_set_hex_ref:$(( $2 * 2 + ${#3} ))}"
+}
+le() { _ncz_le_hex "$1" "$2"; }
+
+# Compressible plaintext of exactly N bytes.
+plain() { yes "Curator synthetic NCZ test data $2 - the quick brown fox jumps over the lazy dog" | head -c "$1"; }
+
+# ctr_encrypt <abs_off> <key> <iv_upper16hex> < plain > cipher
+ctr_encrypt() { openssl enc -aes-128-ctr -K "$2" -iv "$(printf '%s%016x' "$3" $(( $1 >> 4 )))"; }
+
+CONTENT_KEY_A="00112233445566778899aabbccddeeff"
+TITLEKEY_DEC_B="ffeeddccbbaa99887766554433221100"
+RIGHTS_ID_B="0100abcd000000000000000000000002"
+
+# make_header <content_type> <size> <rights_id|""> <key_area_slot2_hex|""> <sections...>
+# where each section is "start end hash_type crypt_type ctr_raw8 [bktr_off bktr_size]".
+make_header() {
+    local ctype="$1" size="$2" rid="$3" slot2="$4"
+    shift 4
+    local h i=0 s fs
+    h="$(printf '%06144d' 0)"
+    set_hex h $((0x200)) "4e434133"                         # NCA3
+    set_hex h $((0x205)) "$(printf '%02x' "$ctype")"
+    set_hex h $((0x206)) "00"; set_hex h $((0x220)) "03"    # master key rev 2
+    set_hex h $((0x207)) "00"                               # application KAEK
+    set_hex h $((0x208)) "$(le "$size" 8)"
+    [ -n "$rid" ] && set_hex h $((0x230)) "$rid"
+    [ -n "$slot2" ] && set_hex h $((0x320)) "$slot2"
+    for s in "$@"; do
+        read -r st en ht ct ctr boff bsize <<< "$s"
+        set_hex h $(( 0x240 + i * 0x10 )) "$(le $(( st / 0x200 )) 4)$(le $(( en / 0x200 )) 4)"
+        fs=$(( 0x400 + i * 0x200 ))
+        set_hex h "$fs" "0200"
+        set_hex h $(( fs + 3 )) "$(printf '%02x%02x' "$ht" "$ct")"
+        set_hex h $(( fs + 0x140 )) "$ctr"
+        if [ -n "${boff:-}" ]; then
+            set_hex h $(( fs + 0x120 )) "$(le "$boff" 8)$(le "$bsize" 8)424b5452"
+        fi
+        i=$((i + 1))
+    done
+    nca_encrypt_header "$h" "$KEYS" | xxd -r -p
+}
+
+# Upper 8 bytes of the AES-CTR IV for a section: reverse(ctr_raw).
+iv_upper() { hex_field_le "$1" 0 8; }
+
+name_by_hash() { local h; h="$(sha256sum "$1" | cut -c1-32)"; mv "$1" "$W/$h.$2"; echo "$W/$h.$2"; }
+
+echo "--- building synthetic NSP"
+# ---- A: standard crypto, sections [0x4000,0x24000) PFS0 and [0x24000,0x64000) RomFS
+A="$W/a.tmp"
+KAEK="$(key key_area_key_application_02)"
+make_header 0 $((0x64000)) "" "$(aes_ecb_hex -e "$KAEK" "$CONTENT_KEY_A")" \
+    "$((0x4000)) $((0x24000)) 2 3 0100000000000000" \
+    "$((0x24000)) $((0x64000)) 3 3 0200000000000000" > "$A"
+head -c $(( 0x4000 - 0xC00 )) /dev/zero >> "$A"
+plain $((0x20000)) A0 > "$W/A0.plain"; plain $((0x40000)) A1 > "$W/A1.plain"
+ctr_encrypt $((0x4000))  "$CONTENT_KEY_A" "$(iv_upper 0100000000000000)" < "$W/A0.plain" >> "$A"
+ctr_encrypt $((0x24000)) "$CONTENT_KEY_A" "$(iv_upper 0200000000000000)" < "$W/A1.plain" >> "$A"
+A="$(name_by_hash "$A" nca)"
+
+# ---- B: titlekey crypto, sections [0xC00,0x10C00) and BKTR [0x10C00,0x30C00)
+B="$W/b.tmp"
+B_CTR0="0300000000000000"; B_CTR1="0400000004000000"
+make_header 0 $((0x30C00)) "$RIGHTS_ID_B" "" \
+    "$((0xC00)) $((0x10C00)) 2 3 $B_CTR0" \
+    "$((0x10C00)) $((0x30C00)) 3 4 $B_CTR1 $((0x18000)) $((0x8000))" > "$B"
+plain $((0x10000)) B0 > "$W/B0.plain"
+ctr_encrypt $((0xC00)) "$TITLEKEY_DEC_B" "$(iv_upper $B_CTR0)" < "$W/B0.plain" >> "$B"
+# BKTR section: subsection data [0,0x8000) ctr_val 5, [0x8000,0x18000) ctr_val 9,
+# then the subsection table at 0x18000 (0x8000 bytes) under the plain counter.
+BKTR_BASE="$((0x10C00))"
+BASE_UP="$(iv_upper $B_CTR1)"
+plain $((0x8000))  B1a > "$W/B1a.plain"; plain $((0x10000)) B1b > "$W/B1b.plain"
+ctr_encrypt "$BKTR_BASE"             "$TITLEKEY_DEC_B" "${BASE_UP:0:8}00000005" < "$W/B1a.plain" >> "$B"
+ctr_encrypt $(( BKTR_BASE + 0x8000 )) "$TITLEKEY_DEC_B" "${BASE_UP:0:8}00000009" < "$W/B1b.plain" >> "$B"
+{
+    printf '00000000%s%s' "$(le 1 4)" "$(le $((0x18000)) 8)"           # block header
+    printf "%0$(( 0x3FF0 * 2 ))d" 0                                     # bucket offsets
+    printf '00000000%s%s' "$(le 2 4)" "$(le $((0x18000)) 8)"           # bucket 0 header
+    printf '%s00000000%s' "$(le 0 8)" "$(printf '%08x' 5 | sed 's/\(..\)\(..\)\(..\)\(..\)/\4\3\2\1/')"
+    printf '%s00000000%s' "$(le $((0x8000)) 8)" "$(printf '%08x' 9 | sed 's/\(..\)\(..\)\(..\)\(..\)/\4\3\2\1/')"
+    printf "%0$(( (0x4000 - 0x10 - 2 * 0x10) * 2 ))d" 0
+} | xxd -r -p > "$W/B1.table"
+ctr_encrypt $(( BKTR_BASE + 0x18000 )) "$TITLEKEY_DEC_B" "$BASE_UP" < "$W/B1.table" >> "$B"
+B="$(name_by_hash "$B" nca)"
+
+# Ticket for B: RSA-2048/SHA-256 signature, titlekey wrapped with titlekek_02.
+TIK="$W/${RIGHTS_ID_B}.tik"
+{
+    printf '04000100'; printf "%0$(( 0x13C * 2 ))d" 0                  # sig type + sig + pad -> body at 0x140
+    printf "%0$(( 0x40 * 2 ))d" 0                                       # issuer
+    printf '%s' "$(aes_ecb_hex -e "$(key titlekek_02)" "$TITLEKEY_DEC_B")"
+    printf "%0$(( (0x2A0 - 0x190) * 2 ))d" 0
+    printf '%s' "$RIGHTS_ID_B"
+    printf "%0$(( (0x2C0 - 0x2B0) * 2 ))d" 0
+} | xxd -r -p > "$TIK"
+head -c $((0x700)) /dev/urandom > "$W/${RIGHTS_ID_B}.cert"
+
+# ---- C: delta fragment (content type 4), D: cnmt (raw bytes)
+C="$W/c.tmp"
+make_header 4 $((0x5000)) "" "$(aes_ecb_hex -e "$KAEK" "$CONTENT_KEY_A")" \
+    "$((0x4000)) $((0x5000)) 2 3 0500000000000000" > "$C"
+head -c $(( 0x5000 - 0xC00 )) /dev/urandom >> "$C"
+C="$(name_by_hash "$C" nca)"
+D="$W/d.tmp"; head -c $((0x600)) /dev/urandom > "$D"; D="$(name_by_hash "$D" cnmt.nca)"
+
+mkdir "$W/in"
+pfs0_pack "$W/in/Test Game [0100ABCD00000000][v0].nsp" "$A" "$B" "$C" "$D" "$TIK" "$W/${RIGHTS_ID_B}.cert"
+NSP="$W/in/Test Game [0100ABCD00000000][v0].nsp"
+echo "    $(stat -c%s "$NSP") bytes, 6 files"
+
+run() { bash "$SCRIPT_DIR/switch-compress.sh" --pure-bash -k "$KEYS" "$@" >"$W/log" 2>&1; }
+
+echo "--- compress with -K -V, then decompress"
+if run -K -V -o "$W/z" "$NSP"; then ok "compress -K -V succeeded"; else bad "compress -K -V (log below)"; cat "$W/log"; fi
+NSZ="$W/z/Test Game [0100ABCD00000000][v0].nsz"
+if [ -f "$NSZ" ]; then
+    grep -q "verified" "$W/log" && ok "built-in -V verification ran" || bad "no verification output"
+    [ "$(stat -c%s "$NSZ")" -lt $(( $(stat -c%s "$NSP") / 4 )) ] && ok "NSZ is much smaller ($(stat -c%s "$NSZ") bytes)" || bad "NSZ not smaller"
+    if run -D -o "$W/u" "$NSZ" && cmp -s "$NSP" "$W/u/Test Game [0100ABCD00000000][v0].nsp"; then
+        ok "round trip with -K is byte-identical"
+    else
+        bad "round trip with -K differs"; cat "$W/log"
+    fi
+
+    # The zstd stream of A's NCZ must be exactly A's decrypted sections.
+    ncz_pfs0_open "$NSZ"
+    for line in "${NCZ_ENTRIES[@]}"; do
+        read -r name off size <<< "$line"
+        case "$name" in
+            "$(basename "${A%a}z")")
+                cnt="$(_ncz_le_int "$(_ncz_read_hex "$NSZ" $(( NCZ_DATA_OFF + off + 0x4000 + 8 )) 8)" 0 8)"
+                dd if="$NSZ" bs=64K iflag=skip_bytes,count_bytes skip=$(( NCZ_DATA_OFF + off + 0x4010 + cnt * 0x40 )) \
+                   count=$(( size - 0x4010 - cnt * 0x40 )) status=none | zstd -dc > "$W/A.stream"
+                cat "$W/A0.plain" "$W/A1.plain" | cmp -s - "$W/A.stream" && ok "NCZ stream = decrypted plaintext (standard crypto)" || bad "NCZ stream for A is not the plaintext"
+                A_NCZ_OFF=$(( NCZ_DATA_OFF + off )); A_NCZ_SIZE="$size"; A_SECT_COUNT="$cnt"
+                ;;
+            "$(basename "${B%a}z")")
+                cnt="$(_ncz_le_int "$(_ncz_read_hex "$NSZ" $(( NCZ_DATA_OFF + off + 0x4000 + 8 )) 8)" 0 8)"
+                [ "$cnt" -eq 4 ] && ok "BKTR split into 2 subsections + tail (4 NCZ sections)" || bad "B has $cnt sections, expected 4"
+                dd if="$NSZ" bs=64K iflag=skip_bytes,count_bytes skip=$(( NCZ_DATA_OFF + off + 0x4010 + cnt * 0x40 )) \
+                   count=$(( size - 0x4010 - cnt * 0x40 )) status=none | zstd -dc > "$W/B.stream"
+                # stream starts at 0x4000, i.e. 0x3400 bytes into section 0
+                { tail -c +$(( 0x3400 + 1 )) "$W/B0.plain"; cat "$W/B1a.plain" "$W/B1b.plain" "$W/B1.table"; } \
+                    | cmp -s - "$W/B.stream" && ok "NCZ stream = decrypted plaintext (titlekey + BKTR + section before 0x4000)" || bad "NCZ stream for B is not the plaintext"
+                ;;
+        esac
+    done
+fi
+
+echo "--- compress without -K (delta fragment dropped)"
+if run -o "$W/z2" "$NSP"; then
+    ncz_pfs0_open "$W/z2/Test Game [0100ABCD00000000][v0].nsz"
+    names="$(printf '%s\n' "${NCZ_ENTRIES[@]}" | cut -d' ' -f1 | tr '\n' ' ')"
+    [[ "$names" != *"$(basename "$C")"* ]] && ok "delta fragment dropped" || bad "delta fragment still present"
+    [ "${#NCZ_ENTRIES[@]}" -eq 5 ] && ok "other 5 files kept" || bad "expected 5 files, got ${#NCZ_ENTRIES[@]}"
+    if run -D -o "$W/u2" "$W/z2/Test Game [0100ABCD00000000][v0].nsz"; then ok "decompress after drop succeeded (hashes OK)"; else bad "decompress after drop"; cat "$W/log"; fi
+else
+    bad "compress without -K"; cat "$W/log"
+fi
+
+echo "--- block-compressed NCZ (NCZBLOCK)"
+if [ -n "${A_NCZ_OFF:-}" ]; then
+    # Rebuild A's NCZ in block mode: 2^14-byte blocks, one forced raw.
+    BLK="$W/blocks"; mkdir "$BLK"
+    split -b 16384 -d -a 4 "$W/A.stream" "$BLK/b"
+    head -c 16384 /dev/urandom > "$BLK/b0003"       # incompressible -> stored raw
+    head -c 16384 "$BLK/b0003" > "$W/raw3"
+    : > "$W/blockdata"; sizes=""; n=0
+    for f in "$BLK"/b*; do
+        zstd -q -19 -c "$f" > "$f.zst"
+        if [ "$(stat -c%s "$f.zst")" -lt "$(stat -c%s "$f")" ]; then cat "$f.zst" >> "$W/blockdata"; s="$(stat -c%s "$f.zst")"
+        else cat "$f" >> "$W/blockdata"; s="$(stat -c%s "$f")"; fi
+        sizes+="$(le "$s" 4)"; n=$((n + 1))
+    done
+    dsize="$(stat -c%s "$W/A.stream")"
+    BNCZ="$W/$(basename "${A%a}z")"
+    {
+        dd if="$NSZ" bs=64K iflag=skip_bytes,count_bytes skip="$A_NCZ_OFF" count=$(( 0x4010 + A_SECT_COUNT * 0x40 )) status=none
+        printf '4e435a424c4f434b0201000e%s%s%s' "$(le "$n" 4)" "$(le "$dsize" 8)" "$sizes" | xxd -r -p
+        cat "$W/blockdata"
+    } > "$BNCZ"
+    # Expected NCA: original A with block 3 of the plaintext replaced, re-encrypted.
+    mkdir "$W/bin"; pfs0_pack "$W/bin/Block.nsz" "$BNCZ"
+    if run -D -o "$W/bout" "$W/bin/Block.nsz" 2>/dev/null; then
+        bad "block NCZ with altered block should fail the hash check"
+    else
+        grep -q "HASH MISMATCH" "$W/log" && ok "block NCZ decoded; altered raw block caught by hash check" || { bad "block NCZ decode error"; cat "$W/log"; }
+    fi
+    # Now with the real block 3 (stored raw) - must reproduce A exactly.
+    rm -f "$W/blockdata"; sizes=""
+    split -b 16384 -d -a 4 "$W/A.stream" "$BLK/c"
+    for f in "$BLK"/c*; do
+        if [ "${f##*/}" = "c0003" ]; then cat "$f" >> "$W/blockdata"; s=16384
+        else zstd -q -19 -c "$f" > "$f.zst"; cat "$f.zst" >> "$W/blockdata"; s="$(stat -c%s "$f.zst")"; fi
+        sizes+="$(le "$s" 4)"
+    done
+    {
+        dd if="$NSZ" bs=64K iflag=skip_bytes,count_bytes skip="$A_NCZ_OFF" count=$(( 0x4010 + A_SECT_COUNT * 0x40 )) status=none
+        printf '4e435a424c4f434b0201000e%s%s%s' "$(le "$n" 4)" "$(le "$dsize" 8)" "$sizes" | xxd -r -p
+        cat "$W/blockdata"
+    } > "$BNCZ"
+    rm -f "$W/bin/Block.nsz"; pfs0_pack "$W/bin/Block.nsz" "$BNCZ"
+    if run -D -o "$W/bout" -w "$W/bin/Block.nsz"; then
+        ncz_pfs0_open "$W/bout/Block.nsp"
+        read -r _ off size <<< "${NCZ_ENTRIES[0]}"
+        dd if="$W/bout/Block.nsp" bs=64K iflag=skip_bytes,count_bytes skip=$(( NCZ_DATA_OFF + off )) count="$size" status=none \
+            | cmp -s - "$A" && ok "block NCZ (incl. a raw-stored block) decompresses to the original NCA" || bad "block NCZ output differs from A"
+    else
+        bad "block NCZ decompress failed"; cat "$W/log"
+    fi
+fi
+
+echo
+echo "$PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]
