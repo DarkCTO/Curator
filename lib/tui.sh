@@ -82,6 +82,26 @@ tui_input() {
     _tui_wt --title "$1" --inputbox "$2" "$(_tui_fit_height "$2" 9)" "$TUI_W" "${3:-}"
 }
 
+# tui_password <title> <text> - like tui_input, typing hidden.
+tui_password() {
+    _tui_dims
+    _tui_wt --title "$1" --passwordbox "$2" "$(_tui_fit_height "$2" 9)" "$TUI_W"
+}
+
+# tui_checklist <title> <text> <tag> <description> <on|off> ... - prints
+# the checked tags, one per line.
+tui_checklist() {
+    local title="$1" text="$2" out
+    shift 2
+    _tui_dims
+    local items=$(( $# / 3 )) list
+    list=$(( TUI_H - 8 - $(wc -l <<< "$text") + 1 ))
+    (( items < list )) && list=$items
+    (( list < 1 )) && list=1
+    out="$(_tui_wt --title "$title" --separate-output --checklist "$text" "$TUI_H" "$TUI_W" "$list" "$@")" || return 1
+    printf '%s\n' "$out"
+}
+
 # tui_textfile <title> <file> - scrollable viewer for a file. whiptail
 # focuses the text (for scrolling) first, so Enter alone doesn't close
 # it; the title says how.

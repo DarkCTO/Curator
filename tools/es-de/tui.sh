@@ -21,8 +21,8 @@
 #                (esde-cache.sh)
 #   Gamelists    fill a system's gamelist from a Curator scan, clean it,
 #                hide/favorite/rename entries (esde-gamelist.sh)
-#   Scrape       game metadata and media from ScreenScraper (not yet: it
-#                needs ScreenScraper developer credentials)
+#   Scrape       game metadata and media from ScreenScraper, with the
+#                ScreenScraper login (set and removed here; esde-scrape.sh)
 #   Launch       start ES-DE
 #   Uninstall    undo all of the above (esde-uninstall.sh): ES-DE, emulator
 #                links, ROM folder links, settings; optionally ES-DE's data
@@ -44,6 +44,8 @@ if [ -n "${CURATOR_ROOT:-}" ]; then STANDALONE=0; TUI_BACKTITLE="Curator > ES-DE
 else STANDALONE=1; TUI_BACKTITLE="ES-DE"; fi
 INSTALL_SH="$ESDE_TOOL_DIR/esde-install.sh"
 EMU_SH="$ESDE_TOOL_DIR/esde-emulators.sh"
+SCRAPE_SH="$ESDE_TOOL_DIR/esde-scrape.sh"
+SS_CONF="${XDG_CONFIG_HOME:-$HOME/.config}/curator/screenscraper.conf"
 ROMS_SH="$ESDE_TOOL_DIR/esde-roms.sh"
 GAMELIST_SH="$ESDE_TOOL_DIR/esde-gamelist.sh"
 UNINSTALL_SH="$ESDE_TOOL_DIR/esde-uninstall.sh"
@@ -60,6 +62,10 @@ ENTRY_MODE=merge     # merge: one launcher per game (merged on first start); bas
 CACHE_DIR=""         # empty: ${XDG_CACHE_HOME:-~/.cache}/curator/es-de
 CACHE_LIMIT=""       # e.g. 100G; empty: no limit (esde-cache.sh reads it from here)
 CACHE_MODE=normal    # saving: only one merged game kept at a time
+SCRAPE_MEDIA=covers,backcovers,3dboxes,physicalmedia,marquees,screenshots,titlescreens,fanart,miximages
+SCRAPE_REGION=us     # preferred region for names, dates and media
+SCRAPE_LANG=en       # preferred language for descriptions and genres
+SCRAPE_OVERWRITE=0   # 1: replace gamelist fields and media already there
 declare -A SYS_DIR=()   # per system; empty: the game tool's games folder
 
 load_settings() {
@@ -74,6 +80,10 @@ load_settings() {
             CACHE_DIR) CACHE_DIR="$value" ;;
             CACHE_LIMIT) esde_size_bytes "$value" > /dev/null 2>&1 && CACHE_LIMIT="$value" ;;
             CACHE_MODE) [ "$value" = saving ] && CACHE_MODE=saving || CACHE_MODE=normal ;;
+            SCRAPE_MEDIA) [[ "$value" =~ ^[a-z0-9,]+$ ]] && SCRAPE_MEDIA="$value" ;;
+            SCRAPE_REGION) [[ "$value" =~ ^[a-z]{2,3}$ ]] && SCRAPE_REGION="$value" ;;
+            SCRAPE_LANG) [[ "$value" =~ ^[a-z]{2}$ ]] && SCRAPE_LANG="$value" ;;
+            SCRAPE_OVERWRITE) [ "$value" = 1 ] && SCRAPE_OVERWRITE=1 || SCRAPE_OVERWRITE=0 ;;
             SYS_*)    [[ "${key#SYS_}" =~ ^[a-z0-9_-]+$ ]] && SYS_DIR[${key#SYS_}]="$value" ;;
         esac
     done < "$CONF"
@@ -84,6 +94,8 @@ save_settings() {
     {
         printf 'APP_DIR=%s\nDATA_DIR=%s\nROM_DIR=%s\nENTRY_MODE=%s\nCACHE_DIR=%s\nCACHE_LIMIT=%s\nCACHE_MODE=%s\n' \
             "$APP_DIR" "$DATA_DIR" "$ROM_DIR" "$ENTRY_MODE" "$CACHE_DIR" "$CACHE_LIMIT" "$CACHE_MODE"
+        printf 'SCRAPE_MEDIA=%s\nSCRAPE_REGION=%s\nSCRAPE_LANG=%s\nSCRAPE_OVERWRITE=%s\n' \
+            "$SCRAPE_MEDIA" "$SCRAPE_REGION" "$SCRAPE_LANG" "$SCRAPE_OVERWRITE"
         for s in "${!SYS_DIR[@]}"; do [ -n "${SYS_DIR[$s]}" ] && printf 'SYS_%s=%s\n' "$s" "${SYS_DIR[$s]}"; done
     } > "$CONF"
 }
@@ -222,7 +234,7 @@ setup_screen() {
             app)  pick_setting_dir APP_DIR "App folder" "~/Applications"; [ -n "$APP_DIR" ] || APP_DIR="~/Applications"; save_settings ;;
             data) pick_setting_dir DATA_DIR "ES-DE data folder" "~/ES-DE" ;;
             rom)  pick_setting_dir ROM_DIR "ES-DE ROM folder" "ES-DE's setting, else ~/ROMs" ;;
-            logs) logs_menu "Logs" install roms emulators prepare cache gamelist uninstall ;;
+            logs) logs_menu "Logs" install roms emulators prepare cache gamelist scrape uninstall ;;
         esac
     done
 }
@@ -703,10 +715,167 @@ before deleting it?" "Back up" "No backup"; then
 
 # ---------------------------------------------------------------- main
 
-scrape_screen() {
-    tui_msg "Scrape" "Scraping game metadata and media from ScreenScraper (screenscraper.fr) is planned next.
+# ---------------------------------------------------------------- Scrape
 
-ScreenScraper's API needs developer credentials (issued by the ScreenScraper team on their forum) plus your own ScreenScraper account. Once you have them, they'll be entered here and kept only in your local settings, never in Curator's code."
+# The ScreenScraper login lives in its own file, only readable by you. It's
+# read and written with shell built-ins, so it never shows on a command line.
+ss_get() {   # ss_get <KEY>
+    local k v line
+    [ -r "$SS_CONF" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        k="${line%%=*}"; v="${line#*=}"
+        [ "$k" = "$1" ] && [ "$k" != "$line" ] && { printf '%s' "${v%$'\r'}"; return 0; }
+    done < "$SS_CONF"
+}
+ss_save() {   # ss_save <devid> <devpassword> <ssid> <sspassword>
+    local tmp
+    mkdir -p "$(dirname "$SS_CONF")"
+    tmp="$SS_CONF.new.$$"
+    ( umask 077; printf 'DEVID=%s\nDEVPASSWORD=%s\nSSID=%s\nSSPASSWORD=%s\n' "$@" > "$tmp" ) && chmod 600 "$tmp" && mv -f "$tmp" "$SS_CONF"
+}
+ss_ask() {   # ss_ask <var> <title> <text> <hidden 0|1> [<default>]
+    local -n out="$1"
+    local v
+    while true; do
+        if [ "$4" -eq 1 ]; then v="$(tui_password "$2" "$3")" || return 1
+        else v="$(tui_input "$2" "$3" "${5:-}")" || return 1; fi
+        v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
+        [ -n "$v" ] && [[ "$v" != *$'\n'* ]] && { out="$v"; return 0; }
+        tui_msg "$2" "It can't be empty."
+    done
+}
+
+ss_set_dev() {
+    local id pw
+    ss_ask id "Developer credentials" "Curator's ScreenScraper developer ID (devid).
+
+ScreenScraper gives these to the developer of a scraper: after your developer account was created, log out and back in on screenscraper.fr; the link to your developer area is under your user name. They're saved in $(tui_tilde "$SS_CONF"), only readable by you." 0 "$(ss_get DEVID)" || return
+    ss_ask pw "Developer credentials" "Developer password (devpassword) for $id:" 1 || return
+    ss_save "$id" "$pw" "$(ss_get SSID)" "$(ss_get SSPASSWORD)"
+    ss_check
+}
+ss_set_account() {
+    local id pw
+    [ -n "$(ss_get DEVID)" ] || { tui_msg "ScreenScraper account" "Set the developer credentials first."; return; }
+    ss_ask id "ScreenScraper account" "Your ScreenScraper user name. Your account level sets how many games a day you can scrape and how fast (without it, the anonymous limits apply)." 0 "$(ss_get SSID)" || return
+    ss_ask pw "ScreenScraper account" "Password for $id:" 1 || return
+    ss_save "$(ss_get DEVID)" "$(ss_get DEVPASSWORD)" "$id" "$pw"
+    ss_check
+}
+ss_check() {
+    local out
+    tui_info "ScreenScraper
+
+Checking the login..."
+    out="$("$SCRAPE_SH" account 2>&1)"
+    tui_msg "ScreenScraper login" "$out"
+}
+ss_remove() {
+    local choice
+    [ -f "$SS_CONF" ] || { tui_msg "Remove login" "No login is saved."; return; }
+    if [ -n "$(ss_get SSID)" ]; then
+        choice="$(tui_menu "Remove login" "What should be removed from $(tui_tilde "$SS_CONF")?" \
+            "account" "Your ScreenScraper account ($(ss_get SSID)); keep the developer credentials" \
+            "all"     "Everything: account and developer credentials (deletes the file)")" || return
+    else
+        tui_yesno "Remove login" "Delete the developer credentials ($(tui_tilde "$SS_CONF"))?" "Delete" "Cancel" || return
+        choice=all
+    fi
+    case "$choice" in
+        account) ss_save "$(ss_get DEVID)" "$(ss_get DEVPASSWORD)" "" ""; tui_msg "Remove login" "Your account was removed; the developer credentials stay." ;;
+        all)     rm -f "$SS_CONF"; tui_msg "Remove login" "The login was deleted." ;;
+    esac
+}
+
+scrape_systems() {   # SCRAPE_SYS: systems that have a folder in the ROM folder
+    local s
+    SCRAPE_SYS=()
+    discover_systems
+    for s in "${SYSTEMS[@]}"; do [ -d "$(rom_dir)/$s" ] && SCRAPE_SYS+=("$s"); done
+}
+scrape_args() {
+    SCRAPE_ARGS=(-r "$(rom_dir)" -H "$(data_dir)" --media "$SCRAPE_MEDIA" --region "$SCRAPE_REGION" --lang "$SCRAPE_LANG")
+    [ "$SCRAPE_OVERWRITE" -eq 1 ] && SCRAPE_ARGS+=(--overwrite)
+}
+
+scrape_media_menu() {
+    local m on picked
+    local -a items=()
+    for m in covers backcovers 3dboxes physicalmedia marquees screenshots titlescreens fanart miximages videos manuals; do
+        on=off; [[ ",$SCRAPE_MEDIA," == *",$m,"* ]] && on=on
+        items+=("$m" "$(case "$m" in
+            covers) echo "Box art (front)" ;; backcovers) echo "Box art (back)" ;; 3dboxes) echo "3D box" ;;
+            physicalmedia) echo "Cartridge / disc" ;; marquees) echo "Logo (wheel)" ;; screenshots) echo "Screenshot" ;;
+            titlescreens) echo "Title screen" ;; fanart) echo "Fan art" ;; miximages) echo "Mix image (box, screen and logo)" ;;
+            videos) echo "Video (a few MB each)" ;; manuals) echo "Manual (PDF, large)" ;; esac)" "$on")
+    done
+    picked="$(tui_checklist "Media to download" "Space ticks or unticks; Enter saves." "${items[@]}")" || return
+    SCRAPE_MEDIA="$(printf '%s' "$picked" | paste -sd, -)"; SCRAPE_MEDIA="${SCRAPE_MEDIA:-none}"
+    save_settings
+}
+
+scrape_fix() {   # scrape_fix <system> - pick the game for unmatched entries
+    local s="$1" e id tmp
+    local -a items=()
+    tmp="$(mktemp)"
+    scrape_args
+    "$SCRAPE_SH" -n "${SCRAPE_ARGS[@]}" "$s" > "$tmp" 2>&1
+    while IFS= read -r e; do items+=("$e" ""); done < <(sed -n 's/^  \(.*\): would look up .*/\1/p' "$tmp")
+    rm -f "$tmp"
+    [ "${#items[@]}" -gt 0 ] || { tui_msg "Pick a game" "Every $s game has been found on ScreenScraper."; return; }
+    e="$(tui_menu "Pick a game: $s" "Games not found on ScreenScraper yet. Pick one, then give its ScreenScraper game number: search for it on screenscraper.fr, and the number is in the game page's address (gameid=...)." "${items[@]}")" || return
+    while true; do
+        id="$(tui_input "Pick a game: $e" "ScreenScraper game number for $e:")" || return
+        [[ "$id" =~ ^[0-9]+$ ]] && break
+        tui_msg "Pick a game" "That's not a number."
+    done
+    run_job "Scrape $e" scrape "$SCRAPE_SH" "${SCRAPE_ARGS[@]}" --only "$e" --id "$e=$id" "$s"
+}
+
+scrape_screen() {
+    local choice dev acc s
+    while true; do
+        scrape_systems
+        dev="$(ss_get DEVID)"; acc="$(ss_get SSID)"
+        local -a items=(
+            "dev"      "Developer credentials: $([ -n "$dev" ] && echo "set ($dev)" || echo "not set (needed)")"
+            "account"  "ScreenScraper account: $([ -n "$acc" ] && echo "$acc" || echo "not set (anonymous limits)")"
+            "check"    "   Check the login (your limits and today's use)"
+            "remove"   "   Remove the login"
+            "media"    "Media:    ${SCRAPE_MEDIA//,/, }"
+            "region"   "Region:   $SCRAPE_REGION (names, dates and media; else world, us, eu, jp)"
+            "lang"     "Language: $SCRAPE_LANG (descriptions and genres; else en)"
+            "over"     "Existing: $([ "$SCRAPE_OVERWRITE" -eq 1 ] && echo "replaced by what ScreenScraper has" || echo "kept (only missing fields and media are filled in)")"
+            "preview"  ">> Preview: the games, and which are looked up (nothing is asked or changed)"
+            "run"      ">> Scrape ${SCRAPE_SYS[*]:-(no system folder yet)}"
+            "fix"      "   Pick the game for one ScreenScraper didn't match"
+            "logs"     "   Logs of past runs")
+        choice="$(tui_menu "Scrape" "Game descriptions, ratings, dates, box art, screenshots and logos from ScreenScraper (screenscraper.fr), for the games in ES-DE's ROM folder $(tui_tilde "$(rom_dir)"). What's found is kept, so running it again only asks about new games. Quit ES-DE first: it rewrites gamelists when it exits." "${items[@]}")" || return
+        scrape_args
+        case "$choice" in
+            dev)     ss_set_dev ;;
+            account) ss_set_account ;;
+            check)   [ -n "$dev" ] && ss_check || tui_msg "Check the login" "Set the developer credentials first." ;;
+            remove)  ss_remove ;;
+            media)   scrape_media_menu ;;
+            region)  s="$(tui_input "Region" "Preferred region code: us, eu, jp, wor (world), fr, de, uk, au, kr, ..." "$SCRAPE_REGION")" || continue
+                     [[ "$s" =~ ^[a-z]{2,3}$ ]] && { SCRAPE_REGION="$s"; save_settings; } || tui_msg "Region" "Use a short code such as us or eu." ;;
+            lang)    s="$(tui_input "Language" "Preferred language code: en, fr, de, es, it, pt, ja, ..." "$SCRAPE_LANG")" || continue
+                     [[ "$s" =~ ^[a-z]{2}$ ]] && { SCRAPE_LANG="$s"; save_settings; } || tui_msg "Language" "Use a two-letter code such as en." ;;
+            over)    SCRAPE_OVERWRITE=$((1 - SCRAPE_OVERWRITE)); save_settings ;;
+            preview) [ "${#SCRAPE_SYS[@]}" -gt 0 ] || { tui_msg "Scrape" "No system folder in $(tui_tilde "$(rom_dir)") yet (ROMs screen)."; continue; }
+                     show_preview "Scrape preview" "$SCRAPE_SH" -n "${SCRAPE_ARGS[@]}" "${SCRAPE_SYS[@]}" ;;
+            run)
+                [ -n "$dev" ] || { tui_msg "Scrape" "Set the developer credentials first."; continue; }
+                [ "${#SCRAPE_SYS[@]}" -gt 0 ] || { tui_msg "Scrape" "No system folder in $(tui_tilde "$(rom_dir)") yet (ROMs screen)."; continue; }
+                if esde_running; then tui_msg "Scrape" "ES-DE is running: quit it first, so it doesn't overwrite the gamelists when it exits."; continue; fi
+                run_job "Scrape" scrape "$SCRAPE_SH" "${SCRAPE_ARGS[@]}" "${SCRAPE_SYS[@]}" ;;
+            fix)
+                [ -n "$dev" ] || { tui_msg "Scrape" "Set the developer credentials first."; continue; }
+                for s in "${SCRAPE_SYS[@]}"; do scrape_fix "$s"; done ;;
+            logs)    logs_menu "Scrape logs" scrape ;;
+        esac
+    done
 }
 
 launch_esde() {
@@ -733,7 +902,7 @@ ES-DE: $([ -n "$app" ] && tui_tilde "$app" || echo "not installed")   ROM folder
             "Emulators" "Each system's default emulator: download, set up, update" \
             "Cache"     "Merged games: size limit, space-saving mode, clear" \
             "Gamelists" "Name games, link game folders, hide updates and DLC" \
-            "Scrape"    "Game metadata and media from ScreenScraper (planned)" \
+            "Scrape"    "Descriptions, ratings, box art and screenshots from ScreenScraper" \
             "Launch"    "Start ES-DE" \
             "Uninstall" "Remove ES-DE and undo this tool's setup")" || break
         case "$choice" in

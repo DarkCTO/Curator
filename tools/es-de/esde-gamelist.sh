@@ -5,6 +5,7 @@
 #        esde-gamelist.sh [options] list  <system>
 #        esde-gamelist.sh [options] clean <system>
 #        esde-gamelist.sh [options] set   <system> <path> <tag> [<value>]
+#        esde-gamelist.sh [options] apply <system> <ops file>
 #
 #   sync   names the games in the system's gamelist. For a folder of
 #          Curator entries (esde-roms.sh) the names come from its index,
@@ -25,6 +26,8 @@
 #   set    sets one tag of an entry (no value: removes the tag). Entries
 #          that don't exist yet are created as <game> (or <folder> if the
 #          path is a folder).
+#   apply  applies a file of operations (one per line, see "the engine"
+#          below), as esde-scrape.sh does to write scraped data.
 #
 # Options:
 #   -n          dry run: show what would change, write nothing
@@ -77,6 +80,9 @@ GAMELIST="$HOME_DIR/gamelists/$SYS/gamelist.xml"
 #   INIT <kind> <path> <tag> <value>      set a tag only if it isn't set
 #   DEL <path> <tag>                      remove a tag
 #   DROP <path>                           remove the entry
+#   SETE, INITE                           like SET and INIT, with \n, \t and
+#                                         \\ in the value for a newline, tab
+#                                         and backslash (multi-line text)
 # An existing entry keeps its kind (game/folder).
 GL_AWK='
 function esc(s) { gsub(/&/, "\\&amp;", s); gsub(/</, "\\&lt;", s); gsub(/>/, "\\&gt;", s)
@@ -85,8 +91,20 @@ function unesc(s) { gsub(/&lt;/, "<", s); gsub(/&gt;/, ">", s); gsub(/&quot;/, "
                     gsub(/&apos;/, "\x27", s); gsub(/&amp;/, "\\&", s); return s }
 function trim(s) { sub(/^[ \t\r]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
 # reading the ops
+function unbs(s,   out, i, c, d) {
+    out = ""
+    for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (c == "\\" && i < length(s)) {
+            d = substr(s, ++i, 1)
+            out = out (d == "n" ? "\n" : d == "t" ? "\t" : d)
+        } else out = out c
+    }
+    return out
+}
 FNR == NR {
     n = split($0, f, "\t")
+    if (f[1] == "SETE" || f[1] == "INITE") { f[1] = substr(f[1], 1, length(f[1]) - 1); f[5] = unbs(f[5]) }
     if (f[1] == "SET" || f[1] == "INIT") {
         p = f[3]
         if (!(p in opkind)) { opkind[p] = f[2]; oporder[++nop] = p }
@@ -345,8 +363,15 @@ cmd_set() {
     write_gamelist "$ops"; local rc=$?; rm -f "$ops"; return "$rc"
 }
 
+cmd_apply() {
+    local ops="${ARGS[2]:-}"
+    [ -f "$ops" ] || { echo "No such operations file: ${ops:-(none given)}" >&2; return 1; }
+    write_gamelist "$ops"
+}
+
 case "$CMD" in
     sync)  check_not_running; cmd_sync ;;
+    apply) check_not_running; cmd_apply ;;
     list)  gl_list "$GAMELIST" ;;
     clean) check_not_running; cmd_clean ;;
     set)   check_not_running; cmd_set ;;

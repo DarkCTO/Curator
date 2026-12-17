@@ -509,6 +509,145 @@ else
     echo "  (skipped: needs jq)"
 fi
 
+echo "== esde-scrape.sh"
+if command -v jq >/dev/null && command -v python3 >/dev/null; then
+(
+    export XDG_CONFIG_HOME="$W/sc/cfg" XDG_CACHE_HOME="$W/sc/cache" ESDE_APPDATA_DIR="$W/sc/ES-DE" ESDE_RESOURCES_DIR="$W/sres"
+    FX="$W/sc/fx"; R="$W/sc/roms"; H="$W/sc/ES-DE"
+    mkdir -p "$FX/media" "$R/switch" "$R/plain" "$XDG_CONFIG_HOME/curator" "$W/sres"
+    cat > "$W/sres/es_systems.xml" <<EOF
+<systemList>
+    <system><name>switch</name><extension>.nsp .NSP .xci</extension><platform>switch</platform></system>
+    <system><name>plain</name><extension>.fk</extension><platform>snes</platform></system>
+    <system><name>odd</name><extension>.x</extension><platform>nosuchplatform</platform></system>
+</systemList>
+EOF
+    # a fake ScreenScraper: <endpoint>.php answers with the file of that
+    # name (status from <name>.code, else 200; missing: 404); requests logged
+    cat > "$W/sc/server.py" <<'PYEOF'
+import http.server, os, sys
+fx, log = sys.argv[1], sys.argv[2]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        open(log, 'a').write(self.path + '\n')
+        name = self.path.split('?')[0].lstrip('/').replace('api2/', '')
+        p = os.path.join(fx, name)
+        if not os.path.isfile(p):
+            self.send_response(404); self.end_headers(); self.wfile.write(b'Erreur : Jeu non trouvee !'); return
+        code = int(open(p + '.code').read()) if os.path.exists(p + '.code') else 200
+        data = open(p, 'rb').read()
+        self.send_response(code); self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data)
+    def log_message(self, *a): pass
+s = http.server.HTTPServer(('127.0.0.1', 0), H)
+open(sys.argv[3], 'w').write(str(s.server_address[1]))
+s.serve_forever()
+PYEOF
+    python3 -I "$W/sc/server.py" "$FX" "$W/sc/requests.log" "$W/sc/port" & SRV=$!
+    for _ in $(seq 50); do [ -s "$W/sc/port" ] && break; sleep 0.1; done
+    export SS_API="http://127.0.0.1:$(cat "$W/sc/port")/api2"
+    MB="http://127.0.0.1:$(cat "$W/sc/port")/api2"
+    sc() { "$T/esde-scrape.sh" -r "$R" -H "$H" "$@"; }
+    printf 'cover us' > "$FX/media/cover-us.png"; printf 'cover jp' > "$FX/media/cover-jp.png"; printf 'shot' > "$FX/media/shot.jpg"
+    md5() { printf '%s' "$1" | md5sum | cut -d' ' -f1; }
+    USER='"ssuser": {"id": "tester", "niveau": "1", "requeststoday": "5", "maxrequestsperday": "100", "maxrequestspermin": "60", "requestskotoday": "0", "maxrequestskoperday": "50", "maxdownloadspeed": "0", "maxthreads": "1"}'
+    game() {   # game <id> <name> <system id>
+        cat <<EOF
+{"id": "$1", "noms": [{"region": "ss", "text": "$2"}, {"region": "us", "text": "$2"}], "systeme": {"id": "$3", "text": "Switch"},
+ "synopsis": [{"langue": "fr", "text": "Le jeu"}, {"langue": "en", "text": "Line one & \"two\"\r\nLine <three>"}],
+ "note": {"text": "17"}, "dates": [{"region": "eu", "text": "2020-05-06"}, {"region": "us", "text": "2020-01-02"}],
+ "developpeur": {"id": "1", "text": "Dev Co"}, "editeur": {"id": "2", "text": "Pub & Co"}, "joueurs": {"text": "1-4"},
+ "genres": [{"id": "9", "principale": "0", "noms": [{"langue": "en", "text": "Side"}]}, {"id": "8", "principale": "1", "noms": [{"langue": "fr", "text": "Course"}, {"langue": "en", "text": "Racing"}]}],
+ "medias": [
+  {"type": "box-2D", "region": "jp", "url": "$MB/media/cover-jp.png?devid=dvid&devpassword=dpw&softname=Curator&ssid=&sspassword=&jeuid=$1&media=box-2D(jp)", "format": "png", "md5": "$(md5 'cover jp')"},
+  {"type": "box-2D", "region": "us", "url": "$MB/media/cover-us.png?devid=dvid&devpassword=dpw&softname=Curator&ssid=&sspassword=&jeuid=$1&media=box-2D(us)", "format": "png", "md5": "$(md5 'cover us')"},
+  {"type": "ss", "region": "wor", "url": "$MB/media/shot.jpg?devid=dvid&devpassword=dpw&softname=Curator&jeuid=$1&media=ss(wor)", "format": "jpg", "md5": "$(md5 'shot')"},
+  {"type": "sstitle", "region": "wor", "url": "$MB/media/shot.jpg?devid=dvid&devpassword=dpw&softname=Curator&jeuid=$1", "format": "jpg", "md5": "00000000000000000000000000000000"}]}
+EOF
+    }
+    printf '{"response": {"jeux": [%s, %s, %s], %s}}' "$(game 7 'Alpha Game - Update' 225)" "$(game 8 'Alpha Game' 4)" "$(game 9 'Alpha Game' 225)" "$USER" > "$FX/jeuRecherche.php"
+    printf '{"response": {"serveurs": {}}}' > "$FX/ssinfraInfos.php"
+    printf '{"response": {%s}}' "$USER" > "$FX/ssuserInfos.php"
+    printf '# Curator ES-DE entries: system=switch mode=merge source=x\nAlpha [0100000000AA0000].sh\t0100000000aa0000\tAlpha Game\nBeta [0100000000BB0000].sh\t0100000000bb0000\tZeta Unknown\n' > "$R/switch/.curator-entries"
+    touch "$R/switch/Alpha [0100000000AA0000].sh" "$R/switch/Beta [0100000000BB0000].sh"
+    CONF="$XDG_CONFIG_HOME/curator/screenscraper.conf"
+    sc account > "$W/o" 2>&1
+    check "no login: says where to set it" [ $? -ne 0 ] && has "$W/o" "No ScreenScraper developer credentials"
+    printf 'DEVID=dvid\nDEVPASSWORD=dpw\nSSID=\nSSPASSWORD=\n' > "$CONF"; chmod 644 "$CONF"
+    sc account > "$W/o" 2>&1
+    check "account: developer credentials checked" has "$W/o" "Developer credentials: OK"
+    check "the login file is made private" [ "$(stat -c %a "$CONF")" = 600 ]
+    printf 'DEVID=dvid\nDEVPASSWORD=dpw\nSSID=tester\nSSPASSWORD=upw\n' > "$CONF"
+    sc account > "$W/o" 2>&1
+    check "account: user login and limits shown" has "$W/o" "Logged in as tester" && has "$W/o" "Requests today: 5 of 100"
+    printf 'Erreur de login : Verifier les identifiants utilisateurs !' > "$FX/ssuserInfos.php.bad"
+    mv "$FX/ssuserInfos.php" "$FX/ssuserInfos.php.ok"; cp "$FX/ssuserInfos.php.bad" "$FX/ssuserInfos.php"; echo 403 > "$FX/ssuserInfos.php.code"
+    sc account > "$W/o" 2>&1
+    check "a wrong user login is told apart from wrong developer credentials" has "$W/o" "refused your user name or password"
+    mv "$FX/ssuserInfos.php.ok" "$FX/ssuserInfos.php"; rm "$FX/ssuserInfos.php.code"
+    : > "$W/sc/requests.log"
+    sc -n switch > "$W/o" 2>&1
+    check "dry run: lists what would be looked up" has "$W/o" 'Alpha [0100000000AA0000].sh: would look up "Alpha Game"'
+    check "dry run: nothing asked" [ ! -s "$W/sc/requests.log" ]
+    check "dry run: nothing written" [ ! -e "$H/gamelists" ] && [ ! -e "$H/downloaded_media" ]
+    sc --media covers,screenshots,titlescreens switch > "$W/o" 2>&1
+    check "a game it can't match: reported, exit status not 0" [ $? -ne 0 ] && has "$W/o" "not matched: Beta [0100000000BB0000].sh"
+    GL="$H/gamelists/switch/gamelist.xml"
+    check "exact name on the right system picked (not the update, not another system)" has "$XDG_CACHE_HOME/curator/es-de-scrape/switch/0100000000aa0000.json" '"id":"9"'
+    check "gamelist: description, escaped, lines kept" has "$GL" "<desc>Line one &amp; &quot;two&quot;" && has "$GL" "Line &lt;three&gt;</desc>"
+    check "gamelist: rating out of 1" has "$GL" "<rating>0.85</rating>"
+    check "gamelist: release date of the preferred region" has "$GL" "<releasedate>20200102T000000</releasedate>"
+    check "gamelist: developer, publisher, players" has "$GL" "<developer>Dev Co</developer>" && has "$GL" "<publisher>Pub &amp; Co</publisher>" && has "$GL" "<players>1-4</players>"
+    check "gamelist: main genre in the preferred language" has "$GL" "<genre>Racing</genre>"
+    MD="$H/downloaded_media/switch"
+    check "media: the preferred region's cover" [ "$(cat "$MD/covers/Alpha [0100000000AA0000].png")" = "cover us" ]
+    check "media: screenshot" [ -f "$MD/screenshots/Alpha [0100000000AA0000].jpg" ]
+    check "media: a damaged download (MD5) isn't kept" [ ! -e "$MD/titlescreens/Alpha [0100000000AA0000].jpg" ] && has "$W/o" "MD5 mismatch"
+    check "the login reaches ScreenScraper" grep -q 'devid=dvid&devpassword=dpw&softname=Curator&ssid=tester&sspassword=upw' "$W/sc/requests.log"
+    check "media downloads carry the login too" grep -q '^/api2/media/cover-us.png?.*devpassword=dpw' "$W/sc/requests.log"
+    check "... but never the output or the cache" not grep -rq 'dpw\|upw' "$W/o" "$XDG_CACHE_HOME"
+    n="$(wc -l < "$W/sc/requests.log")"
+    sc --media covers,screenshots switch > "$W/o" 2>&1
+    check "second run: a game found before isn't asked about again" [ "$(grep -c 'jeuRecherche' "$W/sc/requests.log")" -eq 3 ] && has "$W/o" "1 found before"
+    check "second run: media already there not downloaded again" [ "$(grep -c 'cover-us' "$W/sc/requests.log")" -eq 1 ]
+    "$T/esde-gamelist.sh" -r "$R" -H "$H" set switch "./Alpha [0100000000AA0000].sh" developer "My Dev" > /dev/null
+    sc --media none switch > /dev/null 2>&1
+    check "your own field values are kept" has "$GL" "<developer>My Dev</developer>"
+    sc --media none --overwrite switch > /dev/null 2>&1
+    check "--overwrite replaces them" has "$GL" "<developer>Dev Co</developer>"
+    printf '{"response": {"jeu": %s, %s}}' "$(game 12 'Zeta The Game' 225)" "$USER" > "$FX/jeuInfos.php"
+    sc --media none --only "Beta [0100000000BB0000].sh" --id "Beta [0100000000BB0000].sh=12" switch > "$W/o" 2>&1
+    check "--id picks the game for an unmatched entry" has "$W/o" "found: Zeta The Game (ScreenScraper game 12)" && grep -q 'jeuInfos.php?.*gameid=12' "$W/sc/requests.log"
+    printf 'some rom' > "$R/plain/Some Game (USA) [!].fk"
+    sc --media none plain > "$W/o" 2>&1
+    check "plain file: identified by CRC, MD5, SHA-1 and size" grep -q "jeuInfos.php?.*systemeid=4&romtype=rom&romnom=Some%20Game%20%28USA%29%20%5B%21%5D.fk&romtaille=8&crc=$(printf '%08x' "$(printf 'some rom' | cksum -a crc32b | cut -d' ' -f1)")&md5=$(md5 'some rom')&sha1=$(printf 'some rom' | sha1sum | cut -d' ' -f1)" "$W/sc/requests.log"
+    rm "$FX/jeuInfos.php"
+    rm -rf "$XDG_CACHE_HOME/curator/es-de-scrape/plain"
+    sc --media none plain > "$W/o" 2>&1
+    check "plain file not known by its hashes: searched by its cleaned-up name" grep -q 'jeuRecherche.php?.*systemeid=4&recherche=Some%20Game$' "$W/sc/requests.log"
+    mkdir -p "$R/odd"; sc odd > "$W/o" 2>&1
+    check "a platform ScreenScraper doesn't have: reported" has "$W/o" 'no system for ES-DE'"'"'s platform "nosuchplatform"'
+    printf '{"response": {"jeux": [], "ssuser": {"requeststoday": "100", "maxrequestsperday": "100"}}}' > "$FX/jeuRecherche.php"
+    rm -rf "$XDG_CACHE_HOME/curator/es-de-scrape/switch"
+    sc --media none switch > "$W/o" 2>&1
+    n="$(grep -c jeuRecherche "$W/sc/requests.log")"
+    check "daily limit reached: stops instead of asking more" has "$W/o" "daily limit of 100 requests is used up"
+    echo 429 > "$FX/jeuRecherche.php.code"; echo 426 > "$FX/jeuRecherche.php.code"
+    rm -rf "$XDG_CACHE_HOME/curator/es-de-scrape/switch"
+    sc --media none switch > "$W/o" 2>&1
+    check "blacklisted scraper version: stops with a clear reason" has "$W/o" "blocked this version"
+    rm "$FX/jeuRecherche.php.code"
+    "$T/esde-uninstall.sh" -f > "$W/o" 2>&1
+    check "uninstall: scraped media deleted" [ ! -e "$MD/covers/Alpha [0100000000AA0000].png" ] && [ ! -e "$MD/screenshots/Alpha [0100000000AA0000].jpg" ]
+    check "uninstall: ScreenScraper cache deleted" [ ! -e "$XDG_CACHE_HOME/curator/es-de-scrape" ]
+    check "uninstall: the login is kept (removed in the Scrape screen)" [ -f "$CONF" ]
+    kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
+    echo "$PASS $FAIL" > "$W/counts"
+)
+read -r PASS FAIL < "$W/counts"
+else
+    echo "  (skipped: needs jq and python3)"
+fi
+
 echo "== esde-uninstall.sh"
 M="$XDG_CONFIG_HOME/curator/es-de-installed.tsv"
 rm -f "$M"

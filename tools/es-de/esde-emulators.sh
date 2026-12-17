@@ -42,9 +42,6 @@ ESDE_TOOL_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 source "$ESDE_TOOL_DIR/lib/esde.sh"
 
 REGISTRY="${ESDE_EMULATORS_FILE:-$ESDE_TOOL_DIR/emulators.tsv}"
-RELEASE_URL="${ESDE_RELEASE_URL:-https://gitlab.com/es-de/emulationstation-de/-/raw/master/latest_release.json}"
-SOURCES_URL="https://gitlab.com/es-de/emulationstation-de/-/raw"
-RES_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/curator/es-de-resources"
 APP_DIR="$HOME/Applications"; HOME_DIR="$(esde_home)"; ESDE_APP=""
 DRY=0; TSV=0; WANT=""; CMD=""
 ARGS=()
@@ -73,51 +70,6 @@ TMPD="$(mktemp -d)"; trap 'rm -rf "$TMPD"' EXIT
 say() { if [ "$DRY" -eq 1 ]; then echo "  would: $*"; else echo "  $*"; fi; }
 
 # ---------------------------------------------------------------- ES-DE's own files
-
-# resources - sets RES to a folder holding ES-DE's es_systems.xml and
-# es_find_rules.xml for Linux, from the installed ES-DE if there is one.
-resources() {
-    local app key dir f version rel=usr/share/es-de/resources/systems/linux
-    if [ -n "${ESDE_RESOURCES_DIR:-}" ]; then RES="$ESDE_RESOURCES_DIR"; RES_FROM="$RES"; return 0; fi
-    app="$ESDE_APP"
-    if [ -z "$app" ]; then
-        for f in "$APP_DIR"/ES-DE*.AppImage; do [ -f "$f" ] && { app="$f"; break; }; done
-    fi
-    if [ -n "$app" ] && [ -f "$app" ]; then
-        app="$(readlink -f "$app")"
-        key="$(stat -c '%s-%Y' "$app")"
-        dir="$RES_ROOT/$key"; [ "$DRY" -eq 1 ] && dir="$TMPD/res"
-        if [ ! -s "$dir/es_systems.xml" ] || [ ! -s "$dir/es_find_rules.xml" ]; then
-            mkdir -p "$TMPD/x" "$dir"
-            ( cd "$TMPD/x" && for f in es_systems.xml es_find_rules.xml; do
-                  timeout 120 "$app" --appimage-extract "$rel/$f" > /dev/null 2>&1
-              done )
-            for f in es_systems.xml es_find_rules.xml; do
-                find "$TMPD/x" -name "$f" -type f -exec cp {} "$dir/$f" \; -quit
-            done
-            rm -rf "$TMPD/x"
-        fi
-        if [ -s "$dir/es_systems.xml" ] && [ -s "$dir/es_find_rules.xml" ]; then
-            RES="$dir"; RES_FROM="$(esde_tilde "$app")"
-            [ "$DRY" -eq 1 ] || manifest_add resources "$RES_ROOT"
-            return 0
-        fi
-        echo "Couldn't read ES-DE's system list from $(esde_tilde "$app"): using ES-DE's sources instead." >&2
-    fi
-    if [ -d "/$rel" ] && [ -s "/$rel/es_systems.xml" ]; then RES="/$rel"; RES_FROM="/$rel"; return 0; fi
-    command -v curl >/dev/null && command -v jq >/dev/null || { echo "curl and jq are needed to read ES-DE's system list." >&2; return 1; }
-    version="$(curl -fsSL "$RELEASE_URL" | jq -r '.stable.version // empty')"
-    [[ "$version" =~ ^[0-9][0-9A-Za-z.-]*$ ]] || { echo "Couldn't find ES-DE's latest version ($RELEASE_URL)." >&2; return 1; }
-    dir="$RES_ROOT/v$version"; [ "$DRY" -eq 1 ] && dir="$TMPD/res"
-    mkdir -p "$dir"
-    for f in es_systems.xml es_find_rules.xml; do
-        [ -s "$dir/$f" ] && continue
-        curl -fsSL -o "$dir/$f.part" "$SOURCES_URL/v$version/resources/systems/linux/$f" && mv "$dir/$f.part" "$dir/$f" \
-            || { rm -f "$dir/$f.part"; echo "Couldn't download ES-DE's $f." >&2; return 1; }
-    done
-    RES="$dir"; RES_FROM="ES-DE $version's sources"
-    [ "$DRY" -eq 1 ] || manifest_add resources "$RES_ROOT"
-}
 
 # system_info <system> - "EXT<TAB><extensions>" and one
 # "CMD<TAB><label><TAB><emulator name or ->" per command, default first.
@@ -415,7 +367,7 @@ setup_one() {
 
 [ "$DRY" -eq 1 ] && [ "$CMD" != status ] && echo "Dry run: nothing will be changed."
 command -v jq >/dev/null || { echo "jq is needed." >&2; exit 1; }
-resources || exit 1
+esde_resources || exit 1
 [ "$TSV" -eq 1 ] || [ "$CMD" = update ] || echo "ES-DE's system list: $RES_FROM"
 case "$CMD" in
     status|setup)

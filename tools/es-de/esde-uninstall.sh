@@ -18,7 +18,11 @@
 #   - emulator links Curator made are removed, and emulators it moved go
 #     back where they came from;
 #   - emulators Curator downloaded (esde-emulators.sh) are deleted, and the
-#     files it copied for them (e.g. Switch keys) too, unless changed since.
+#     files it copied for them (e.g. Switch keys) too, unless changed since;
+#   - media Curator scraped from ScreenScraper (esde-scrape.sh) are deleted,
+#     unless changed since, with its ScreenScraper cache. Scraped gamelist
+#     fields stay (gamelists are ES-DE's data), and so does your login
+#     (remove it in the Scrape screen).
 # Something that changed since (a link repointed, a file replaced) is left
 # alone and reported.
 #
@@ -200,6 +204,28 @@ while IFS= read -r f; do
     fi
     forget appimage "$f"
 done < <(rows appimage)
+
+echo "==> Scraped media"
+while IFS= read -r idx; do
+    [ -n "$idx" ] || continue
+    if [ -f "$idx" ]; then
+        cnt=0; kept=0
+        while IFS=$'\t' read -r f sum; do
+            [ -f "$f" ] || continue
+            if [ "$(md5sum < "$f" | cut -d' ' -f1)" = "$sum" ]; then
+                cnt=$((cnt + 1))
+                if [ "$DRY" -eq 0 ]; then rm -f "$f"; rmdir "$(dirname "$f")" "$(dirname "$(dirname "$f")")" 2>/dev/null || true; fi
+            else kept=$((kept + 1)); fi
+        done < <(sort -u "$idx")
+        [ "$cnt" -eq 0 ] || say "delete $cnt media file(s) Curator downloaded from ScreenScraper"
+        [ "$kept" -eq 0 ] || keep "$kept media file(s) changed since Curator downloaded them"
+        act rm -f "$idx"
+    fi
+    forget scraped "$idx"
+done < <(rows scraped)
+for d in "${XDG_CACHE_HOME:-$HOME/.cache}/curator/es-de-scrape"; do
+    if [ -d "$d" ]; then say "delete $(esde_tilde "$d") (what ScreenScraper said about your games)"; act rm -rf -- "$d"; fi
+done
 
 echo "==> Emulators"
 while IFS=$'\t' read -r f name tag; do

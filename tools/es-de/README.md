@@ -17,6 +17,7 @@ systems from Curator's game tools (see "Systems" below).
 | `esde-roms.sh` | Gives ES-DE one entry per game: `esde-roms.sh switch=~/Games/Switch` fills `~/ROMs/switch` with a launcher per game (merge mode) or a link to each base game (`-m base`), and saves the ROM folder as ES-DE's `ROMDirectory` setting. Your games folder isn't changed. See "One entry per game" below. `-u <system>` removes the entries. |
 | `esde-launch.sh` | What a launcher runs: gets the game's playable file from its Curator tool (merging it on first start) and starts the emulator. `--prepare` only makes the playable file. |
 | `esde-emulators.sh` | Sets up each system's default emulator, as ES-DE's own system list says (e.g. Eden for the Switch): `setup switch=~/Games/Switch` downloads the latest release from the emulator's site if you don't have it, checks it, and copies the files it needs (the Switch keys). `--emulator RYUJINX` sets up an alternative instead; `status` shows what's installed; `update` updates the emulators it downloaded. See "Emulators" below. |
+| `esde-scrape.sh` | Scrapes ScreenScraper for each game in a system's ES-DE folder: description, rating, date, developer, publisher, genre and players into the gamelist, box art, screenshots, logos and more into `downloaded_media`. Matches Curator entries by name and plain files by their hashes; keeps to your account's limits; caches what it found. `account` checks the login. See "Scraping" below. |
 | `esde-cache.sh` | Keeps the merged games cache in check: `status` lists each merged game with its size and when it was last played; `clear [<system>/<id>...]` removes some or all; `fit <bytes>` makes room before a merge (the launchers run it), following the size limit or space-saving mode. See "The cache" below. |
 | `esde-uninstall.sh` | Undoes what the two scripts above did, from their record of it: removes the ROM folder links, the ROM folder if Curator created it (once only ES-DE's own leftovers are in it), the ES-DE AppImage it downloaded and the emulator links it made, moves emulators it moved back, and puts ES-DE's `ROMDirectory` back. Keeps ES-DE's data folder unless `--purge` (with `--backup <file.tar.gz>` to archive it first). |
 | `esde-gamelist.sh` | Manages `~/ES-DE/gamelists/<system>/gamelist.xml`. `sync` fills it from a Curator scan (below); `list`, `clean` (drop entries for files that are gone) and `set <path> <tag> [<value>]` (rename, hide, favorite...). |
@@ -192,19 +193,65 @@ set in this tool's ROM folders screen.
   writes only `settings/es_settings.xml` (the `ROMDirectory` line; other
   settings are kept) and `gamelists/`.
 - ES-DE's system lists as Curator read them: `~/.cache/curator/es-de-resources/`.
+- ScreenScraper login: `~/.config/curator/screenscraper.conf` (`DEVID`,
+  `DEVPASSWORD`, `SSID`, `SSPASSWORD`; mode 600). Scrape settings (media,
+  region, language, overwrite) are in `es-de.conf`. What ScreenScraper said
+  about each game: `~/.cache/curator/es-de-scrape/`; the media Curator
+  downloaded: `~/.config/curator/es-de-scraped.tsv`.
 - Logs: `tools/es-de/logs/` (git-ignored).
 
 Needs `curl` and `jq` to install, `xmllint` (libxml2) is used when present
 to check gamelists before writing them.
 
-## Scraping (planned)
+## Scraping
 
-Scraping metadata and media from [ScreenScraper](https://www.screenscraper.fr/)
-is planned. Its API needs developer credentials, which the ScreenScraper team
-issues on their forum, plus your own ScreenScraper account. They'll be kept
-only in your local settings, never in this repository. Media will go to
-`~/ES-DE/downloaded_media/<system>/<type>/` named after each game file, as
+`esde-scrape.sh` (the menu's Scrape screen) fills ES-DE in from
+[ScreenScraper](https://www.screenscraper.fr/): each game's description,
+rating, release date, developer, publisher, genre and players go into its
+gamelist, and its media (box art front and back, 3D box, cartridge, logo,
+screenshot, title screen, fan art, mix image; videos and manuals if asked)
+into `~/ES-DE/downloaded_media/<system>/<type>/`, named after the entry, as
 ES-DE expects.
+
+**Login.** ScreenScraper's API needs two logins: developer credentials for
+the program (ScreenScraper gives them to a scraper's developer: after your
+developer account is created, log out and back in on screenscraper.fr, and
+the link to your developer area is under your user name), and your own
+ScreenScraper account, whose level sets how many games a day you can scrape
+and how fast. The Scrape screen asks for both (passwords typed hidden),
+checks them, and can remove your account or everything. They're kept in
+`~/.config/curator/screenscraper.conf`, only readable by you, and never in
+this repository; they reach curl through stdin (not on a command line) and
+are taken out of everything written to disk or shown.
+
+**Finding the game.** A Curator entry is searched by its real name (from the
+Curator scan, e.g. "Mario Kart 8 Deluxe"), and only an exact (or very close)
+match on the right ScreenScraper system is taken; updates, DLC and other
+systems' games with the same name are passed over. A plain file is
+identified the way ScreenScraper prefers, by its CRC32, MD5, SHA-1 and size
+(read once and remembered), then by its cleaned-up file name. Games it
+can't match are listed; the screen's "Pick the game" (or `--id
+<entry>=<ScreenScraper game number>`) sets one yourself. ES-DE platforms map
+to ScreenScraper systems through `screenscraper-systems.tsv` (from ES-DE's
+own scraper).
+
+**Running it again** is cheap: what was found is cached
+(`~/.cache/curator/es-de-scrape/`), so only new games are looked up, and
+media already there aren't downloaded again. Fields already in the gamelist
+(yours, or from an earlier scrape) are kept, and game names too; "Existing:
+replaced" (`--overwrite`, `--names`) refreshes them. Every download is
+checked against ScreenScraper's MD5.
+
+**Limits.** ScreenScraper's limits for your account (requests a minute, a
+day, and unmatched lookups a day) come back with each answer; the scraper
+slows down before the per-minute limit, stops at the daily ones, waits and
+retries when the servers are busy, and stops with a clear message on a
+refused login or a blocked version. `esde-scrape.sh account` shows today's
+use.
+
+Quit ES-DE before scraping: it rewrites gamelists when it exits.
+Uninstalling deletes the media Curator downloaded (unless changed since)
+and the cache; scraped gamelist fields and your login stay.
 
 ## Tests
 
