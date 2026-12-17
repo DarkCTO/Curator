@@ -2,6 +2,7 @@
 # curator-tool-name: Switch
 # curator-tool-desc: Nintendo Switch: browse, check, merge/split, compress, decrypt, group games
 # curator-tool-games: yes
+# curator-esde-system: switch
 #
 # Terminal UI for the Switch tool. Works on its own (./tui.sh from this
 # folder - no Curator needed, so tools/nintendo-switch/ can be copied anywhere) or
@@ -27,6 +28,9 @@
 #                                                  with this tool's settings
 #   tui.sh --game <id> <name> <summary> <file>...  the menu for one game;
 #                                                  exits 10 if files changed
+#   tui.sh --games-dir                             prints the games folder
+# "curator-esde-system: switch" tells the ES-DE tool this tool's games are
+# ES-DE's switch system.
 #
 # Settings are saved to ${XDG_CONFIG_HOME:-~/.config}/curator/switch.conf.
 # Logs of every run are written to tools/nintendo-switch/logs/.
@@ -1116,6 +1120,10 @@ Games folder: $(show_path "$g" "not set yet (Setup)")" \
 
 # Non-interactive entry points for Curator's Games screen.
 case "${1:-}" in
+    --games-dir)
+        load_settings
+        games_dir; echo
+        exit 0 ;;
     --scan)
         shift
         load_settings

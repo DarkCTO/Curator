@@ -1,0 +1,434 @@
+#!/usr/bin/env bash
+# curator-tool-name: ES-DE
+# curator-tool-desc: Set up the ES-DE emulator front end: install, ROM folders, gamelists
+# curator-tool-frontend: yes
+#
+# Terminal UI for the ES-DE tool. Works on its own (./tui.sh from this
+# folder) or from Curator (Curator > Frontends, or ./curator es-de).
+#
+#   Setup        app folder, ES-DE data folder, ROM folder, logs
+#   Install      download or update ES-DE; put emulator AppImages where
+#                ES-DE finds them (esde-install.sh)
+#   ROM folders  ES-DE's ROM folder made of links to your game folders,
+#                one per system (esde-roms.sh)
+#   Gamelists    fill a system's gamelist from a Curator scan, clean it,
+#                hide/favorite/rename entries (esde-gamelist.sh)
+#   Scrape       game metadata and media from ScreenScraper (not yet: it
+#                needs ScreenScraper developer credentials)
+#   Launch       start ES-DE
+#
+# The systems it knows come from Curator's game tools: a tool whose tui.sh
+# says "# curator-esde-system: <system>" provides that system's games
+# folder (tui.sh --games-dir) and scan (tui.sh --scan).
+#
+# Settings: ${XDG_CONFIG_HOME:-~/.config}/curator/es-de.conf.
+# Logs: tools/es-de/logs/.
+set -uo pipefail
+
+ESDE_TOOL_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+source "$ESDE_TOOL_DIR/lib/tui.sh"
+source "$ESDE_TOOL_DIR/lib/esde.sh"
+tui_require
+
+if [ -n "${CURATOR_ROOT:-}" ]; then STANDALONE=0; TUI_BACKTITLE="Curator > ES-DE"
+else STANDALONE=1; TUI_BACKTITLE="ES-DE"; fi
+INSTALL_SH="$ESDE_TOOL_DIR/esde-install.sh"
+ROMS_SH="$ESDE_TOOL_DIR/esde-roms.sh"
+GAMELIST_SH="$ESDE_TOOL_DIR/esde-gamelist.sh"
+LOG_DIR="$ESDE_TOOL_DIR/logs"
+CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/curator"
+CONF="$CONF_DIR/es-de.conf"
+
+# ---------------------------------------------------------------- settings
+
+APP_DIR="$HOME/Applications"
+DATA_DIR=""          # empty: ES-DE's default (~/ES-DE or $ESDE_APPDATA_DIR)
+ROM_DIR=""           # empty: ES-DE's ROMDirectory setting, else ~/ROMs
+declare -A SYS_DIR=()   # per system; empty: the game tool's games folder
+
+load_settings() {
+    [ -f "$CONF" ] || return 0
+    local key value
+    while IFS='=' read -r key value; do
+        case "$key" in
+            APP_DIR)  [ -n "$value" ] && APP_DIR="$value" ;;
+            DATA_DIR) DATA_DIR="$value" ;;
+            ROM_DIR)  ROM_DIR="$value" ;;
+            SYS_*)    [[ "${key#SYS_}" =~ ^[a-z0-9_-]+$ ]] && SYS_DIR[${key#SYS_}]="$value" ;;
+        esac
+    done < "$CONF"
+}
+save_settings() {
+    local s
+    mkdir -p "$CONF_DIR"
+    {
+        printf 'APP_DIR=%s\nDATA_DIR=%s\nROM_DIR=%s\n' "$APP_DIR" "$DATA_DIR" "$ROM_DIR"
+        for s in "${!SYS_DIR[@]}"; do [ -n "${SYS_DIR[$s]}" ] && printf 'SYS_%s=%s\n' "$s" "${SYS_DIR[$s]}"; done
+    } > "$CONF"
+}
+
+data_dir() { if [ -n "$DATA_DIR" ]; then esde_expand "$DATA_DIR"; else esde_home; fi; }
+settings_file() { printf '%s/settings/es_settings.xml' "$(data_dir)"; }
+rom_dir() { if [ -n "$ROM_DIR" ]; then esde_expand "$ROM_DIR"; else esde_rom_dir "$(settings_file)"; fi; }
+common_args() { COMMON=(-H "$(data_dir)" -r "$(rom_dir)"); }
+
+# ---------------------------------------------------------------- systems
+
+# discover_systems - fills SYSTEMS (names) and SYS_TOOL[system] (tui.sh)
+# from the game tools next to this one (or in Curator).
+discover_systems() {
+    SYSTEMS=(); declare -gA SYS_TOOL=()
+    local root t s
+    for root in "${CURATOR_ROOT:-}/tools" "$ESDE_TOOL_DIR/.."; do
+        [ -d "$root" ] || continue
+        for t in "$root"/*/tui.sh; do
+            [ -f "$t" ] || continue
+            for s in $(sed -n 's/^# curator-esde-system: *//p' "$t"); do
+                [[ "$s" =~ ^[a-z0-9_-]+$ ]] || continue
+                [ -n "${SYS_TOOL[$s]:-}" ] && continue
+                SYS_TOOL[$s]="$(readlink -f "$t")"; SYSTEMS+=("$s")
+            done
+        done
+    done
+}
+
+# sys_folder <system> - the games folder for a system: this tool's setting,
+# else the game tool's own games folder.
+sys_folder() {
+    if [ -n "${SYS_DIR[$1]:-}" ]; then printf '%s' "${SYS_DIR[$1]}"
+    elif [ -n "${SYS_TOOL[$1]:-}" ]; then bash "${SYS_TOOL[$1]}" --games-dir 2>/dev/null | head -n1
+    fi
+}
+
+# link_state <system> - how the system's ROM folder entry looks now.
+link_state() {
+    local l; l="$(rom_dir)/$1"
+    if [ -L "$l" ]; then printf 'linked -> %s' "$(tui_tilde "$(readlink "$l")")"
+    elif [ -d "$l" ]; then printf 'a real folder'
+    else printf 'not set up'; fi
+}
+
+# ---------------------------------------------------------------- jobs
+
+log_summary() { grep -v '^\s*$' "$1" | tail -n 6; }
+
+run_job() {   # run_job <title> <log name> <command...>
+    local title="$1" name="$2" log rc
+    shift 2
+    mkdir -p "$LOG_DIR"
+    log="$LOG_DIR/$name-$(date +%Y%m%d-%H%M%S).log"
+    clear
+    echo "$TUI_BACKTITLE > $title"
+    echo "Log: $log"
+    echo
+    "$@" 2>&1 | tee "$log"
+    rc=${PIPESTATUS[0]}
+    tui_pause "Finished (exit status $rc). Press Enter for the summary..."
+    if tui_yesno "$title result" "$(log_summary "$log")
+
+Log: $(tui_tilde "$log")" "View log" "Close"; then
+        tui_textfile "$(basename "$log")" "$log"
+    fi
+    return "$rc"
+}
+
+show_preview() {   # show_preview <title> <command...>
+    local title="$1" tmp
+    shift
+    tmp="$(mktemp)"
+    tui_info "$title
+
+Working it out - nothing is changed..."
+    "$@" > "$tmp" 2>&1
+    sed -i -E 's/^==> //' "$tmp"
+    [ -s "$tmp" ] || echo "(no output)" > "$tmp"
+    tui_textfile "$title" "$tmp"
+    rm -f "$tmp"
+}
+
+logs_menu() {   # logs_menu <title> <log name>...
+    local title="$1" f n choice
+    shift
+    local -a pats=() items=()
+    for n in "$@"; do pats+=("$LOG_DIR/$n-"*.log); done
+    while IFS= read -r f; do
+        [ -f "$f" ] || continue
+        items+=("$(basename "$f")" "$(log_summary "$f" | tail -n1 | cut -c1-80)")
+    done < <(ls -1t "${pats[@]}" 2>/dev/null | head -n 40)
+    [ "${#items[@]}" -gt 0 ] || { tui_msg "$title" "No logs yet. Each run saves one to $(tui_tilde "$LOG_DIR")."; return; }
+    while true; do
+        choice="$(tui_menu "$title" "Newest first:" "${items[@]}")" || return
+        tui_textfile "$choice" "$LOG_DIR/$choice"
+    done
+}
+
+esde_appimage() {   # the installed ES-DE AppImage, if any
+    local f
+    for f in "$(esde_expand "$APP_DIR")"/ES-DE*.AppImage; do [ -f "$f" ] && { printf '%s' "$f"; return 0; }; done
+    command -v es-de 2>/dev/null
+}
+
+# ---------------------------------------------------------------- Setup
+
+pick_setting_dir() {   # pick_setting_dir <var> <title> <default text>
+    local var="$1" d
+    local -n ref="$var"
+    if [ -n "$ref" ] && tui_yesno "$2" "Currently:
+$(tui_tilde "$ref")
+
+Go back to the default ($3), or choose another folder?" "Default" "Choose"; then
+        ref=""; save_settings; return 0
+    fi
+    d="$(tui_pick_dir "$2" "$(esde_expand "${ref:-$HOME}")")" || return 1
+    ref="$(esde_tilde "$d")"; save_settings
+}
+
+setup_screen() {
+    local choice app
+    while true; do
+        app="$(esde_appimage)"
+        choice="$(tui_menu "Setup" "Where ES-DE and its files live. Saved to $(tui_tilde "$CONF")" \
+            "app"   "App folder:      $(tui_tilde "$(esde_expand "$APP_DIR")") (ES-DE and emulator AppImages)" \
+            "data"  "ES-DE data:      $(tui_tilde "$(data_dir)")$([ -z "$DATA_DIR" ] && echo " (default)")" \
+            "rom"   "ROM folder:      $(tui_tilde "$(rom_dir)")$([ -z "$ROM_DIR" ] && echo " (ES-DE's setting)")" \
+            "state" "ES-DE:           $([ -n "$app" ] && tui_tilde "$app" || echo "not installed (Install)")" \
+            "logs"  "Logs of every job")" || return
+        case "$choice" in
+            app)  pick_setting_dir APP_DIR "App folder" "~/Applications"; [ -n "$APP_DIR" ] || APP_DIR="~/Applications"; save_settings ;;
+            data) pick_setting_dir DATA_DIR "ES-DE data folder" "~/ES-DE" ;;
+            rom)  pick_setting_dir ROM_DIR "ES-DE ROM folder" "ES-DE's setting, else ~/ROMs" ;;
+            logs) logs_menu "Logs" install roms gamelist ;;
+        esac
+    done
+}
+
+# ---------------------------------------------------------------- Install
+
+find_appimages() {   # AppImages in common download places, not yet installed
+    local f app
+    app="$(esde_expand "$APP_DIR")"
+    find "$HOME/Downloads" "$HOME" -maxdepth 1 -type f -iname '*.AppImage' 2>/dev/null | sort -u | while IFS= read -r f; do
+        case "$(basename "$f")" in ES-DE*) continue ;; esac
+        [ -e "$app/$(basename "$f")" ] && continue
+        printf '%s\n' "$f"
+    done
+}
+
+add_emulator() {
+    local -a items=() found=()
+    local f choice
+    mapfile -t found < <(find_appimages)
+    for f in "${found[@]+"${found[@]}"}"; do items+=("$(basename "$f")" "$(tui_tilde "$(dirname "$f")")"); done
+    items+=("<other>" "Type the path of another AppImage...")
+    choice="$(tui_menu "Add an emulator" "ES-DE finds emulator AppImages in $(tui_tilde "$(esde_expand "$APP_DIR")") (e.g. Eden*.AppImage for the Switch). Pick one to link there; the file stays where it is." "${items[@]}")" || return
+    if [ "$choice" = "<other>" ]; then
+        f="$(tui_pick_file "Emulator AppImage" "$HOME/Downloads/")" || return
+    else
+        for f in "${found[@]}"; do [ "$(basename "$f")" = "$choice" ] && break; done
+    fi
+    show_preview "Add emulator: preview" "$INSTALL_SH" -n --no-esde -d "$APP_DIR" --emulator "$f"
+    tui_yesno "Add emulator" "Link $(basename "$f") into $(tui_tilde "$(esde_expand "$APP_DIR")")?" "Link" "Cancel" || return
+    run_job "Add emulator" install "$INSTALL_SH" --no-esde -d "$APP_DIR" --emulator "$f"
+}
+
+install_screen() {
+    local choice app
+    while true; do
+        app="$(esde_appimage)"
+        choice="$(tui_menu "Install" "ES-DE: $([ -n "$app" ] && tui_tilde "$app" || echo "not installed")
+Downloads the official AppImage from es-de.org (MD5-checked) into $(tui_tilde "$(esde_expand "$APP_DIR")")." \
+            "preview" ">> Preview: is there a newer ES-DE? (nothing is changed)" \
+            "run"     ">> $([ -n "$app" ] && echo "Update" || echo "Install") ES-DE" \
+            "emu"     "   Add an emulator AppImage (link it where ES-DE finds it)" \
+            "logs"    "   Logs of past runs")" || return
+        case "$choice" in
+            preview) show_preview "Install preview" "$INSTALL_SH" -n -d "$APP_DIR" ;;
+            run)     run_job "Install ES-DE" install "$INSTALL_SH" -d "$APP_DIR" ;;
+            emu)     add_emulator ;;
+            logs)    logs_menu "Install logs" install ;;
+        esac
+    done
+}
+
+# ---------------------------------------------------------------- ROM folders
+
+roms_args() {   # ROMS_ARGS=(<system>=<folder>...) for systems with a folder
+    ROMS_ARGS=()
+    local s d
+    for s in "${SYSTEMS[@]}"; do
+        d="$(sys_folder "$s")"
+        [ -n "$d" ] && ROMS_ARGS+=("$s=$(esde_expand "$d")")
+    done
+}
+
+system_folder_menu() {   # system_folder_menu <system>
+    local s="$1" d
+    if [ -n "${SYS_DIR[$s]:-}" ] && tui_yesno "$s folder" "Currently:
+$(tui_tilde "${SYS_DIR[$s]}")
+
+Go back to the folder $(basename "$(dirname "${SYS_TOOL[$s]}")") uses, or choose another?" "Default" "Choose"; then
+        SYS_DIR[$s]=""; save_settings; return
+    fi
+    d="$(tui_pick_dir "Games folder for $s" "$(esde_expand "$(sys_folder "$s")")")" || return
+    SYS_DIR[$s]="$d"; save_settings
+}
+
+roms_screen() {
+    local choice s d
+    while true; do
+        discover_systems
+        local -a items=()
+        for s in "${SYSTEMS[@]}"; do
+            d="$(sys_folder "$s")"
+            items+=("$s" "$(printf '%-8s %s  [%s]' "$s:" "$([ -n "$d" ] && tui_tilde "$d" || echo "(no folder: choose one)")" "$(link_state "$s")")")
+        done
+        items+=("preview" ">> Preview: what will be linked (nothing is changed)"
+                "run"     ">> Link the system folders into $(tui_tilde "$(rom_dir)")"
+                "unlink"  "   Remove the links"
+                "logs"    "   Logs of past runs")
+        choice="$(tui_menu "ROM folders" "ES-DE's ROM folder $(tui_tilde "$(rom_dir)") gets one link per system pointing at your games folder, so files never move. Pick a system to change its folder." "${items[@]}")" || return
+        roms_args
+        common_args
+        case "$choice" in
+            preview) show_preview "ROM folders preview" "$ROMS_SH" -n "${COMMON[@]}" "${ROMS_ARGS[@]}" ;;
+            run)
+                [ "${#ROMS_ARGS[@]}" -gt 0 ] || { tui_msg "ROM folders" "No system has a games folder yet."; continue; }
+                run_job "Link ROM folders" roms "$ROMS_SH" "${COMMON[@]}" "${ROMS_ARGS[@]}" ;;
+            unlink)
+                tui_yesno "Remove links" "Remove the system links from $(tui_tilde "$(rom_dir)")? Your game files aren't touched." "Remove" "Cancel" || continue
+                run_job "Remove ROM links" roms "$ROMS_SH" -u "${COMMON[@]}" "${SYSTEMS[@]}" ;;
+            logs) logs_menu "ROM folder logs" roms ;;
+            *) system_folder_menu "$choice" ;;
+        esac
+    done
+}
+
+# ---------------------------------------------------------------- Gamelists
+
+entry_menu() {   # entry_menu <system> <kind> <path> <name> <hidden> <favorite>
+    local s="$1" kind="$2" p="$3" name="$4" hid="$5" fav="$6" choice v
+    [ "$hid" = hidden ] || hid=""
+    [ "$fav" = favorite ] || fav=""
+    choice="$(tui_menu "$name" "$kind: $p" \
+        "name"   "Rename" \
+        "hidden" "$([ -n "$hid" ] && echo "Show it again (now hidden)" || echo "Hide it")" \
+        "fav"    "$([ -n "$fav" ] && echo "Remove from favorites" || echo "Add to favorites")")" || return
+    common_args
+    case "$choice" in
+        name)
+            v="$(tui_input "Rename" "Name shown in ES-DE:" "$name")" || return
+            "$GAMELIST_SH" "${COMMON[@]}" set "$s" "$p" name "$v" >/dev/null 2>"$TMPF" || tui_msg "Rename" "$(cat "$TMPF")" ;;
+        hidden)
+            if [ -n "$hid" ]; then "$GAMELIST_SH" "${COMMON[@]}" set "$s" "$p" hidden >/dev/null 2>"$TMPF"
+            else "$GAMELIST_SH" "${COMMON[@]}" set "$s" "$p" hidden true >/dev/null 2>"$TMPF"; fi || tui_msg "Hide" "$(cat "$TMPF")" ;;
+        fav)
+            if [ -n "$fav" ]; then "$GAMELIST_SH" "${COMMON[@]}" set "$s" "$p" favorite >/dev/null 2>"$TMPF"
+            else "$GAMELIST_SH" "${COMMON[@]}" set "$s" "$p" favorite true >/dev/null 2>"$TMPF"; fi || tui_msg "Favorite" "$(cat "$TMPF")" ;;
+    esac
+}
+
+entries_menu() {   # entries_menu <system>
+    local s="$1" choice i kind p name hid fav
+    while true; do
+        common_args
+        local -a rows=() items=()
+        mapfile -t rows < <("$GAMELIST_SH" "${COMMON[@]}" list "$s")
+        [ "${#rows[@]}" -gt 0 ] || { tui_msg "Entries" "The $s gamelist is empty. Sync it first."; return; }
+        for (( i = 0; i < ${#rows[@]}; i++ )); do
+            IFS=$'\t' read -r kind p name hid fav <<< "${rows[i]}"
+            items+=("$((i + 1))" "$([ "$kind" = folder ] && echo "[folder] ")${name:-$(basename "$p")}$([ "$hid" = hidden ] && echo "  (hidden)")$([ "$fav" = favorite ] && echo "  *")")
+        done
+        choice="$(tui_menu "Entries: $s" "Pick an entry to rename, hide or favorite it. * = favorite." "${items[@]}")" || return
+        IFS=$'\t' read -r kind p name hid fav <<< "${rows[choice - 1]}"
+        entry_menu "$s" "$kind" "$p" "$name" "$hid" "$fav"
+    done
+}
+
+gamelist_screen() {   # gamelist_screen <system>
+    local s="$1" choice gl
+    while true; do
+        common_args
+        gl="$(data_dir)/gamelists/$s/gamelist.xml"
+        choice="$(tui_menu "Gamelist: $s" "$(tui_tilde "$gl")$([ -f "$gl" ] || echo " (not created yet)")
+Sync names each game, links game folders to their game file, and hides updates and DLC. Your own edits are kept. Quit ES-DE before changing gamelists." \
+            "preview" ">> Preview sync: what would change (nothing is changed)" \
+            "sync"    ">> Sync from a scan of $(tui_tilde "$(rom_dir)/$s")" \
+            "cpre"    ">> Preview clean: entries for files that are gone" \
+            "clean"   ">> Clean: remove entries for files that are gone" \
+            "entries" "   Entries: rename, hide, favorite" \
+            "view"    "   View the gamelist file" \
+            "logs"    "   Logs of past runs")" || return
+        case "$choice" in
+            preview) show_preview "Sync preview: $s" "$GAMELIST_SH" -n "${COMMON[@]}" sync "$s" ;;
+            sync)    run_job "Sync gamelist: $s" gamelist "$GAMELIST_SH" "${COMMON[@]}" sync "$s" ;;
+            cpre)    show_preview "Clean preview: $s" "$GAMELIST_SH" -n "${COMMON[@]}" clean "$s" ;;
+            clean)   run_job "Clean gamelist: $s" gamelist "$GAMELIST_SH" "${COMMON[@]}" clean "$s" ;;
+            entries) entries_menu "$s" ;;
+            view)    if [ -f "$gl" ]; then tui_textfile "gamelist.xml: $s" "$gl"; else tui_msg "Gamelist" "Not created yet: sync first."; fi ;;
+            logs)    logs_menu "Gamelist logs" gamelist ;;
+        esac
+    done
+}
+
+gamelists_screen() {
+    local choice s
+    while true; do
+        discover_systems
+        local -a items=()
+        for s in "${SYSTEMS[@]}"; do items+=("$s" "$(link_state "$s")"); done
+        [ "${#items[@]}" -gt 0 ] || { tui_msg "Gamelists" "No game tool provides an ES-DE system."; return; }
+        choice="$(tui_menu "Gamelists" "Pick a system:" "${items[@]}")" || return
+        if [ ! -e "$(rom_dir)/$choice" ]; then
+            tui_msg "Gamelists" "$choice isn't in the ROM folder yet: link it in ROM folders first."
+            continue
+        fi
+        gamelist_screen "$choice"
+    done
+}
+
+# ---------------------------------------------------------------- main
+
+scrape_screen() {
+    tui_msg "Scrape" "Scraping game metadata and media from ScreenScraper (screenscraper.fr) is planned next.
+
+ScreenScraper's API needs developer credentials (issued by the ScreenScraper team on their forum) plus your own ScreenScraper account. Once you have them, they'll be entered here and kept only in your local settings, never in Curator's code."
+}
+
+launch_esde() {
+    local app; app="$(esde_appimage)"
+    [ -n "$app" ] || { tui_msg "Launch" "ES-DE isn't installed yet: see Install."; return; }
+    clear
+    echo "Starting ES-DE ($(tui_tilde "$app"))... it runs until you quit it."
+    if [ -n "$DATA_DIR" ]; then ESDE_APPDATA_DIR="$(data_dir)" "$app"; else "$app"; fi
+    tui_pause
+}
+
+main() {
+    load_settings
+    TMPF="$(mktemp)"; trap 'rm -f "$TMPF"' EXIT
+    local choice app quit="Back"
+    [ "$STANDALONE" -eq 1 ] && quit="Quit"
+    while true; do
+        app="$(esde_appimage)"
+        choice="$(TUI_CANCEL_LABEL="$quit" tui_menu "ES-DE" "ES-DE (EmulationStation Desktop Edition) is a front end that lists your games by system and launches them in emulators.
+ES-DE: $([ -n "$app" ] && tui_tilde "$app" || echo "not installed")   ROM folder: $(tui_tilde "$(rom_dir)")" \
+            "Setup"     "App folder, ES-DE data folder, ROM folder, logs" \
+            "Install"   "Install or update ES-DE; add emulator AppImages" \
+            "ROMs"      "ROM folders: link your game folders in, one per system" \
+            "Gamelists" "Name games, link game folders, hide updates and DLC" \
+            "Scrape"    "Game metadata and media from ScreenScraper (planned)" \
+            "Launch"    "Start ES-DE")" || break
+        case "$choice" in
+            Setup)     setup_screen ;;
+            Install)   install_screen ;;
+            ROMs)      roms_screen ;;
+            Gamelists) gamelists_screen ;;
+            Scrape)    scrape_screen ;;
+            Launch)    launch_esde ;;
+        esac
+    done
+    [ "$STANDALONE" -eq 1 ] && clear
+    return 0
+}
+
+main

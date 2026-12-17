@@ -12,6 +12,8 @@
 # A tool that can list games adds a third, and is then part of Games:
 #   # curator-tool-games: yes
 # (its tui.sh must handle --scan and --game, see the README's "Games").
+# An emulator front end tool (ES-DE...) is listed under Frontends:
+#   # curator-tool-frontend: yes
 set -uo pipefail
 
 CURATOR_ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
@@ -193,6 +195,23 @@ run_tool() {
     bash "$tui"
 }
 
+frontends_menu() {
+    local -a items=()
+    local dir name desc choice
+    while IFS=$'\t' read -r dir name desc; do
+        grep -q '^# curator-tool-frontend: *yes' "$CURATOR_ROOT/tools/$dir/tui.sh" && items+=("$dir" "$name - $desc")
+    done < <(discover_tools)
+    if [ "${#items[@]}" -eq 0 ]; then
+        TUI_BACKTITLE="Curator > Frontends" tui_msg "Frontends" "No front end tools found under tools/."
+        return
+    fi
+    while true; do
+        TUI_BACKTITLE="Curator > Frontends"
+        choice="$(tui_menu "Frontends" "Emulator front ends: set them up from your library." "${items[@]}")" || return
+        run_tool "$choice"
+    done
+}
+
 tools_menu() {
     local -a items=()
     local dir name desc choice
@@ -226,11 +245,13 @@ main_menu() {
         TUI_BACKTITLE="Curator"
         choice="$(TUI_CANCEL_LABEL="Quit" tui_menu "Curator" "What would you like to do?" \
             "Games" "Your game library, grouped by title, from every tool" \
+            "Frontends" "Set up emulator front ends (ES-DE) from your library" \
             "Tools" "Utilities for specific kinds of media" \
             "Setup" "Your media folders: games, movies, TV shows, music, books, photos" \
             "About" "About Curator and how to use this menu")" || break
         case "$choice" in
             Games) games_menu ;;
+            Frontends) frontends_menu ;;
             Tools) tools_menu ;;
             Setup) setup_menu ;;
             About) about ;;

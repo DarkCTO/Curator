@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# lib/tui.sh - shared whiptail helpers for Curator's terminal UI.
+#
+# Source this file; don't run it. Every helper prints the user's choice on
+# stdout and returns whiptail's status: 0 = OK/Yes, 1 = Cancel/Back/No,
+# 255 = Esc. Callers typically do:
+#     choice="$(tui_menu ...)" || return
+#
+# Set TUI_BACKTITLE to a breadcrumb such as "Curator > Tools > Switch".
+#
+# Each tool bundles an identical copy at tools/<name>/lib/tui.sh, so its
+# menu also works when the tool is used on its own, without Curator. After
+# changing this file, refresh the copies from the Curator root:
+#     for d in tools/*/lib; do cp lib/tui.sh "$d/tui.sh"; done
+
+TUI_BACKTITLE="${TUI_BACKTITLE:-Curator}"
+
+tui_require() {
+    command -v whiptail >/dev/null 2>&1 || {
+        echo "Curator's terminal UI needs whiptail (Arch: pacman -S libnewt; Debian/Ubuntu: apt install whiptail)." >&2
+        exit 1
+    }
+}
+
+# Sets TUI_H/TUI_W to a box size that fits the current terminal.
+_tui_dims() {
+    local lines cols
+    lines="$(tput lines 2>/dev/null || echo 24)"
+    cols="$(tput cols 2>/dev/null || echo 80)"
+    TUI_H=$(( lines - 4 )); (( TUI_H > 32 )) && TUI_H=32; (( TUI_H < 10 )) && TUI_H=10
+    TUI_W=$(( cols - 6 ));  (( TUI_W > 116 )) && TUI_W=116; (( TUI_W < 40 )) && TUI_W=40
+}
+
+# Height for a box holding <text>: its line count (with wrapping) plus
+# <extra> rows of chrome, capped at the terminal-fitted TUI_H.
+_tui_fit_height() {
+    local text="$1" extra="$2" inner rows=0 line
+    inner=$(( TUI_W - 4 ))
+    while IFS= read -r line; do
+        rows=$(( rows + 1 + ${#line} / inner ))
+    done <<< "$text"
+    rows=$(( rows + extra ))
+    (( rows > TUI_H )) && rows=$TUI_H
+    echo "$rows"
+}
+
+# whiptail draws on stdout and writes the answer to stderr; swap them so
+# the answer can be captured with $(...).
+_tui_wt() {
+    whiptail --backtitle "$TUI_BACKTITLE" "$@" 3>&1 1>&2 2>&3
+}
+
+# tui_menu <title> <text> <tag> <description> [<tag> <description> ...]
+tui_menu() {
+    local title="$1" text="$2"
+    shift 2
+    _tui_dims
+    local items=$(( $# / 2 )) list
+    list=$(( TUI_H - 8 - $(wc -l <<< "$text") + 1 ))
+    (( items < list )) && list=$items
+    (( list < 1 )) && list=1
+    _tui_wt --title "$title" --ok-button "Select" --cancel-button "${TUI_CANCEL_LABEL:-Back}" \
+        --menu "$text" "$TUI_H" "$TUI_W" "$list" "$@"
+}
+
+# tui_msg <title> <text>
+tui_msg() {
+    _tui_dims
+    _tui_wt --title "$1" --scrolltext --msgbox "$2" "$(_tui_fit_height "$2" 7)" "$TUI_W"
+}
+
+# tui_yesno <title> <text> [<yes label> <no label>]
+tui_yesno() {
+    _tui_dims
+    _tui_wt --title "$1" --yes-button "${3:-Yes}" --no-button "${4:-No}" \
+        --yesno "$2" "$(_tui_fit_height "$2" 7)" "$TUI_W"
+}
+
+# tui_input <title> <text> [<default>]
+tui_input() {
+    _tui_dims
+    _tui_wt --title "$1" --inputbox "$2" "$(_tui_fit_height "$2" 9)" "$TUI_W" "${3:-}"
+}
+
+# tui_textfile <title> <file> - scrollable viewer for a file. whiptail
+# focuses the text (for scrolling) first, so Enter alone doesn't close
+# it; the title says how.
+tui_textfile() {
+    _tui_dims
+    _tui_wt --title "$1  (arrows/PgUp/PgDn scroll, Tab then Enter closes)" \
+        --scrolltext --textbox "$2" "$TUI_H" "$TUI_W"
+}
+
+# tui_info <text> - "please wait" box that stays on screen while the next
+# command runs. TERM=ansi works around whiptail clearing the infobox
+# instantly in terminals with an alternate screen (xterm-256color etc.).
+tui_info() {
+    _tui_dims
+    TERM=ansi whiptail --backtitle "$TUI_BACKTITLE" --infobox "$1" "$(_tui_fit_height "$1" 2)" "$TUI_W"
+}
+
+# tui_pause - wait for Enter after plain-terminal output.
+tui_pause() {
+    printf '\n%s' "${1:-Press Enter to continue...}"
+    read -r _ </dev/tty
+}
+
+# tui_tilde <path> - shorten $HOME to ~ for display.
+tui_tilde() {
+    local p="$1"
+    [[ "$p" == "$HOME"* ]] && p="~${p#"$HOME"}"
+    printf '%s' "$p"
+}
+
+# tui_pick_dir <title> <start_dir> [<glob description fn>]
+# Folder browser. Prints the chosen absolute path. If a third argument is
+# given, it names a function called as `fn <dir>` to describe each
+# subfolder (e.g. "3 game files"); its output is shown beside the name.
+tui_pick_dir() {
+    local title="$1" cur="${2:-$HOME}" describe="${3:-}"
+    [ -d "$cur" ] || cur="$HOME"
+    cur="$(cd "$cur" && pwd)"
+    local choice typed sub d count
+    while true; do
+        local -a items=("<use>" "Use this folder")
+        items+=("<type>" "Type a path...")
+        command -v fzf >/dev/null 2>&1 && items+=("<find>" "Search folders below here with fzf...")
+        [ "$cur" != "/" ] && items+=("../" "Up one level")
+        count=0
+        while IFS= read -r -d '' d; do
+            sub="${d##*/}"
+            count=$((count + 1))
+            if [ -n "$describe" ] && [ "$count" -le 200 ]; then
+                items+=("$sub/" "$("$describe" "$d")")
+            else
+                items+=("$sub/" "")
+            fi
+        done < <(find "$cur" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -print0 2>/dev/null | sort -z)
+
+        choice="$(tui_menu "$title" "$(tui_tilde "$cur")" "${items[@]}")" || return 1
+        case "$choice" in
+            "<use>")  printf '%s\n' "$cur"; return 0 ;;
+            "<type>")
+                typed="$(tui_input "$title" "Folder path (~ is allowed):" "$cur")" || continue
+                typed="${typed/#\~/$HOME}"
+                if [ -d "$typed" ]; then cur="$(cd "$typed" && pwd)"
+                else tui_msg "$title" "Not a folder: $typed"; fi
+                ;;
+            "<find>")
+                clear
+                typed="$(find "$cur" -mindepth 1 -maxdepth 5 -type d ! -path '*/.*' 2>/dev/null \
+                         | fzf --prompt "folder> " --header "Pick a folder under $(tui_tilde "$cur") (Esc to cancel)")" || continue
+                [ -d "$typed" ] && cur="$(cd "$typed" && pwd)"
+                ;;
+            "../")    cur="$(dirname "$cur")" ;;
+            *)        [ -d "$cur/${choice%/}" ] && cur="$cur/${choice%/}" ;;
+        esac
+        cur="${cur//\/\//\/}"
+    done
+}
+
+# tui_pick_file <title> <current_path> - simple path prompt for a file.
+tui_pick_file() {
+    local title="$1" cur="$2" typed
+    while true; do
+        typed="$(tui_input "$title" "File path (~ is allowed):" "$(tui_tilde "$cur")")" || return 1
+        typed="${typed/#\~/$HOME}"
+        if [ -f "$typed" ]; then printf '%s\n' "$typed"; return 0; fi
+        tui_yesno "$title" "File not found:"$'\n'"$typed"$'\n\n'"Use this path anyway?" "Use it" "Try again" \
+            && { printf '%s\n' "$typed"; return 0; }
+    done
+}
