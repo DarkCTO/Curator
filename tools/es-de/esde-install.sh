@@ -14,6 +14,8 @@
 # moved there with --move) and made executable, so ES-DE's find rules see
 # it, e.g. ~/Applications/Eden*.AppImage for the Nintendo Switch.
 #
+# Everything it adds is recorded so esde-uninstall.sh can remove it again.
+#
 #   -n           dry run: say what would happen, change nothing
 #   -d <dir>     app folder (default ~/Applications)
 #   --release    release info URL (default ES-DE's latest_release.json)
@@ -99,6 +101,7 @@ install_esde() {
         return 1
     fi
     chmod +x "$tmp" && mv -f "$tmp" "$target"
+    manifest_add appimage "$target"
     echo "    Installed: $(esde_tilde "$target") (MD5 OK)"
 }
 
@@ -121,9 +124,11 @@ link_emulator() {
     if [ "$MOVE" -eq 1 ]; then
         do_run "move $(esde_tilde "$src") to $(esde_tilde "$target")" mv -n "$src" "$target" || return 1
         do_run "make it executable" chmod +x "$target"
+        [ "$DRY" -eq 1 ] || manifest_add moved "$target" "$src"
     else
         do_run "link $(esde_tilde "$target") -> $(esde_tilde "$src")" ln -s "$src" "$target" || return 1
         [ -x "$src" ] || do_run "make $(basename "$src") executable" chmod +x "$src"
+        [ "$DRY" -eq 1 ] || manifest_add link "$target" "$src"
     fi
     [ "$DRY" -eq 1 ] || echo "    $([ "$MOVE" -eq 1 ] && echo Moved || echo Linked): $(esde_tilde "$target")"
 }

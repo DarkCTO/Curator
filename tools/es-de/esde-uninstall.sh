@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# esde-uninstall.sh - undoes what esde-install.sh and esde-roms.sh did.
+#
+# Usage: esde-uninstall.sh [-n] [-H <ES-DE data dir>] [--purge [--backup <file>]]
+#
+# Reverses each change they recorded (see lib/esde.sh, "manifest"):
+#   - the system links in the ROM folder are removed (your game folders
+#     are only ever linked, never touched);
+#   - a ROM folder Curator created is removed once nothing but ES-DE's own
+#     leftovers are in it (systems.txt, system folders holding only
+#     systeminfo.txt); anything else in it is kept;
+#   - ES-DE's ROMDirectory setting goes back to what it was;
+#   - the ES-DE AppImage Curator downloaded is deleted;
+#   - emulator links Curator made are removed, and emulators it moved go
+#     back where they came from.
+# Something that changed since (a link repointed, a file replaced) is left
+# alone and reported.
+#
+# ES-DE's data folder (~/ES-DE: settings, gamelists, scraped media,
+# collections) is kept unless --purge is given. --backup <file> first saves
+# it as a .tar.gz archive.
+#
+#   -n          dry run: say what would happen, change nothing
+#   -H <dir>    ES-DE data folder (default ~/ES-DE or $ESDE_APPDATA_DIR)
+#   --purge     also delete ES-DE's data folder
+#   --backup f  with --purge: archive the data folder to f first
+#   -f          run even though ES-DE seems to be running
+set -uo pipefail
+
+ESDE_TOOL_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+source "$ESDE_TOOL_DIR/lib/esde.sh"
+
+DRY=0; PURGE=0; BACKUP=""; FORCE=0; HOME_DIR="$(esde_home)"
+usage() { sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -n|--dry-run) DRY=1; shift ;;
+        -H) HOME_DIR="$2"; shift 2 ;;
+        --purge) PURGE=1; shift ;;
+        --backup) BACKUP="$2"; shift 2 ;;
+        -f|--force) FORCE=1; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
+    esac
+done
+HOME_DIR="$(esde_expand "$HOME_DIR")"; HOME_DIR="${HOME_DIR%/}"
+[ -z "$BACKUP" ] || [ "$PURGE" -eq 1 ] || { echo "--backup goes with --purge." >&2; exit 1; }
+if [ "$DRY" -eq 0 ] && [ "$FORCE" -eq 0 ] && esde_running; then
+    echo "ES-DE is running: quit it first, or pass -f." >&2; exit 1
+fi
+
+MANIFEST="$(esde_manifest)"
+rc=0; n=0
+say()  { if [ "$DRY" -eq 1 ]; then echo "  would: $*"; else echo "  $*"; fi; n=$((n + 1)); }
+keep() { echo "  kept: $*"; }
+act()  { [ "$DRY" -eq 1 ] || "$@"; }
+forget() { [ "$DRY" -eq 1 ] || manifest_remove "$1" "$2"; }
+
+# rows <kind> - the manifest records of one kind (fields after the kind).
+rows() { [ -f "$MANIFEST" ] && awk -F'\t' -v k="$1" '$1 == k { sub(/^[^\t]*\t/, ""); print }' "$MANIFEST"; }
+
+[ "$DRY" -eq 1 ] && echo "Dry run: nothing will be changed."
+[ -s "$MANIFEST" ] || echo "Nothing recorded as installed by Curator ($(esde_tilde "$MANIFEST") is empty or missing)."
+
+echo "==> ROM folder links"
+while IFS=$'\t' read -r link target; do
+    [ -n "$link" ] || continue
+    if [ -L "$link" ] && [ "$(readlink -f "$link")" = "$(readlink -f "$target" 2>/dev/null || echo "$target")" ]; then
+        say "remove link $(esde_tilde "$link") -> $(esde_tilde "$target")"
+        act rm -f "$link"; forget romlink "$link"
+    elif [ -L "$link" ]; then
+        keep "$(esde_tilde "$link") now points elsewhere ($(esde_tilde "$(readlink "$link")"))"; forget romlink "$link"
+    elif [ -e "$link" ]; then
+        keep "$(esde_tilde "$link") is no longer a link"; forget romlink "$link"
+    else
+        forget romlink "$link"
+    fi
+done < <(rows romlink)
+
+while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    [ -d "$dir" ] || { forget romdir "$dir"; continue; }
+    # ES-DE's own leftovers: systems.txt and folders with only systeminfo.txt
+    others=0
+    while IFS= read -r -d '' e; do
+        b="$(basename "$e")"
+        if [ "$b" = systems.txt ] && [ -f "$e" ] && [ ! -L "$e" ]; then continue; fi
+        if [ -d "$e" ] && [ ! -L "$e" ] && [ -z "$(find "$e" -mindepth 1 -maxdepth 1 ! -name systeminfo.txt -print -quit)" ]; then continue; fi
+        if [ "$DRY" -eq 1 ] && [ -L "$e" ] && rows romlink | cut -f1 | grep -qxF "$e"; then continue; fi
+        others=$((others + 1))
+    done < <(find "$dir" -mindepth 1 -maxdepth 1 -print0)
+    if [ "$others" -eq 0 ]; then
+        say "remove the ROM folder $(esde_tilde "$dir") (Curator created it; only ES-DE's own files are left)"
+        if [ "$DRY" -eq 0 ]; then
+            find "$dir" -mindepth 1 -maxdepth 2 -type f \( -name systeminfo.txt -o -name systems.txt \) -delete
+            find "$dir" -mindepth 1 -maxdepth 1 -type d -empty -delete
+            rmdir "$dir" 2>/dev/null || { keep "$(esde_tilde "$dir") (couldn't remove it)"; rc=1; }
+        fi
+        forget romdir "$dir"
+    else
+        keep "$(esde_tilde "$dir"): it has $others other thing(s) in it"; forget romdir "$dir"
+    fi
+done < <(rows romdir)
+
+if [ "$PURGE" -eq 0 ]; then
+    echo "==> ES-DE settings"
+    while IFS=$'\t' read -r file name old; do
+        [ -n "$file" ] || continue
+        if [ ! -f "$file" ]; then forget setting "$file"; continue; fi
+        if [ "$old" = "-" ]; then
+            say "remove $name from $(esde_tilde "$file") (it wasn't set before)"
+            act esde_setting_remove "$file" "$name"
+        else
+            say "set $name back to $old in $(esde_tilde "$file")"
+            act esde_setting_set "$file" string "$name" "$old"
+        fi
+        forget setting "$file"
+    done < <(rows setting)
+fi
+
+echo "==> ES-DE"
+while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    if [ -f "$f" ] && [ ! -L "$f" ]; then
+        say "delete $(esde_tilde "$f")"
+        act rm -f "$f" "$f.part"
+    fi
+    forget appimage "$f"
+done < <(rows appimage)
+
+echo "==> Emulators"
+while IFS=$'\t' read -r link src; do
+    [ -n "$link" ] || continue
+    if [ -L "$link" ] && [ "$(readlink -f "$link")" = "$(readlink -f "$src" 2>/dev/null || echo "$src")" ]; then
+        say "remove link $(esde_tilde "$link") (the emulator stays at $(esde_tilde "$src"))"
+        act rm -f "$link"
+    elif [ -e "$link" ] || [ -L "$link" ]; then
+        keep "$(esde_tilde "$link") changed since Curator linked it"
+    fi
+    forget link "$link"
+done < <(rows link)
+while IFS=$'\t' read -r f orig; do
+    [ -n "$f" ] || continue
+    if [ ! -f "$f" ]; then forget moved "$f"; continue; fi
+    if [ -e "$orig" ]; then
+        keep "$(esde_tilde "$f"): $(esde_tilde "$orig") exists, so it can't go back"; rc=1; forget moved "$f"; continue
+    fi
+    say "move $(esde_tilde "$f") back to $(esde_tilde "$orig")"
+    if [ "$DRY" -eq 0 ]; then
+        mkdir -p "$(dirname "$orig")" && mv -n "$f" "$orig" || { keep "$(esde_tilde "$f") (move failed)"; rc=1; }
+    fi
+    forget moved "$f"
+done < <(rows moved)
+
+if [ "$PURGE" -eq 1 ]; then
+    echo "==> ES-DE data"
+    if [ ! -d "$HOME_DIR" ]; then
+        echo "  no data folder at $(esde_tilde "$HOME_DIR")"
+    elif [ "$(readlink -f "$HOME_DIR")" = "$(readlink -f "$HOME")" ] || [ "$(readlink -f "$HOME_DIR")" = / ] \
+        || { [ ! -e "$HOME_DIR/settings/es_settings.xml" ] && [ ! -d "$HOME_DIR/gamelists" ]; }; then
+        echo "  $(esde_tilde "$HOME_DIR") doesn't look like ES-DE's data folder (no settings/es_settings.xml or gamelists/): not deleted" >&2
+        rc=1
+    else
+        size="$(du -sh "$HOME_DIR" 2>/dev/null | cut -f1)"
+        if [ -n "$BACKUP" ]; then
+            BACKUP="$(esde_expand "$BACKUP")"
+            say "save $(esde_tilde "$HOME_DIR") ($size) to $(esde_tilde "$BACKUP")"
+            if [ "$DRY" -eq 0 ]; then
+                if [ -e "$BACKUP" ]; then echo "  $(esde_tilde "$BACKUP") already exists: nothing deleted" >&2; exit 1; fi
+                tar -czf "$BACKUP" -C "$(dirname "$HOME_DIR")" "$(basename "$HOME_DIR")" \
+                    || { rm -f "$BACKUP"; echo "  backup failed: nothing deleted" >&2; exit 1; }
+            fi
+        fi
+        say "delete ES-DE's data folder $(esde_tilde "$HOME_DIR") ($size: settings, gamelists, media)"
+        act rm -rf -- "$HOME_DIR"
+    fi
+fi
+
+[ "$DRY" -eq 1 ] || { [ -f "$MANIFEST" ] && [ ! -s "$MANIFEST" ] && rm -f "$MANIFEST"; }
+if [ "$PURGE" -eq 0 ] && [ -d "$HOME_DIR" ]; then
+    echo "ES-DE's data folder $(esde_tilde "$HOME_DIR") was kept (use --purge to delete it)."
+fi
+echo "$n change(s) $([ "$DRY" -eq 1 ] && echo "would be made" || echo made)$([ "$rc" -eq 0 ] || echo ", with problems (see above)")."
+exit "$rc"

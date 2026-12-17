@@ -8,6 +8,8 @@ set -uo pipefail
 T="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 W="$(mktemp -d)"
 trap 'rm -rf "$W"' EXIT
+export XDG_CONFIG_HOME="$W/cfg"     # the install manifest goes here, not in ~/.config
+export ESDE_APPDATA_DIR="$W/no-esde"
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS + 1)); echo "  ok   $1"; }
 bad()  { FAIL=$((FAIL + 1)); echo "  FAIL $1"; }
@@ -181,6 +183,65 @@ gl bogus switch > /dev/null 2>&1
 check "unknown command fails" [ $? -ne 0 ]
 gl list "Bad/System" > /dev/null 2>&1
 check "bad system name fails" [ $? -ne 0 ]
+
+echo "== esde-uninstall.sh"
+M="$XDG_CONFIG_HOME/curator/es-de-installed.tsv"
+rm -f "$M"
+U="$W/u"; A="$U/apps"; H="$U/home"; R="$U/roms"; G="$U/games"
+mkdir -p "$G" "$U/dl" "$H/settings"
+: > "$G/game.nsp"
+printf '<?xml version="1.0"?>\n<string name="ROMDirectory" value="~/old" />\n<bool name="X" value="true" />\n' > "$H/settings/es_settings.xml"
+printf 'emu' > "$U/dl/Eden-u.AppImage"; printf 'emu2' > "$U/dl/Ryujinx-u.AppImage"
+if [ "$(uname -m)" = x86_64 ] && command -v jq >/dev/null; then
+    "$T/esde-install.sh" -d "$A" --release "file://$W/rel/latest.json" > /dev/null 2>&1
+fi
+"$T/esde-install.sh" --no-esde -d "$A" --emulator "$U/dl/Eden-u.AppImage" > /dev/null 2>&1
+"$T/esde-install.sh" --no-esde --move -d "$A" --emulator "$U/dl/Ryujinx-u.AppImage" > /dev/null 2>&1
+"$T/esde-roms.sh" -H "$H" -r "$R" switch="$G" > /dev/null 2>&1
+echo "ES-DE list" > "$R/systems.txt"; mkdir -p "$R/gc"; echo info > "$R/gc/systeminfo.txt"
+mkdir -p "$H/gamelists/switch"; echo '<gameList/>' > "$H/gamelists/switch/gamelist.xml"
+check "manifest records the changes" [ "$(wc -l < "$M")" -ge 5 ]
+"$T/esde-uninstall.sh" -n -H "$H" > "$W/o" 2>&1
+check "uninstall dry run: link still there" [ -L "$R/switch" ]
+check "uninstall dry run: emulator link still there" [ -L "$A/Eden-u.AppImage" ]
+check "uninstall dry run says it would remove the ROM folder" has "$W/o" "would: remove the ROM folder"
+check "uninstall dry run: manifest kept" [ -s "$M" ]
+"$T/esde-uninstall.sh" -H "$H" > "$W/o" 2>&1
+check "uninstall exits 0" [ $? -eq 0 ]
+check "ROM link removed" [ ! -e "$R/switch" ] && [ ! -L "$R/switch" ]
+check "game files untouched" [ -f "$G/game.nsp" ]
+check "ROM folder (created by Curator, only ES-DE leftovers) removed" [ ! -e "$R" ]
+check "ROMDirectory restored" [ "$(esde_setting_get "$H/settings/es_settings.xml" ROMDirectory)" = "~/old" ]
+check "other settings kept" has "$H/settings/es_settings.xml" '<bool name="X" value="true" />'
+if [ "$(uname -m)" = x86_64 ] && command -v jq >/dev/null; then
+    check "ES-DE AppImage deleted" [ ! -e "$A/ES-DE_x64.AppImage" ]
+fi
+check "emulator link removed" [ ! -e "$A/Eden-u.AppImage" ] && [ ! -L "$A/Eden-u.AppImage" ]
+check "linked emulator itself kept" [ -f "$U/dl/Eden-u.AppImage" ]
+check "moved emulator back where it was" [ -f "$U/dl/Ryujinx-u.AppImage" ] && [ ! -e "$A/Ryujinx-u.AppImage" ]
+check "ES-DE data kept" [ -f "$H/gamelists/switch/gamelist.xml" ]
+check "manifest emptied and removed" [ ! -e "$M" ]
+"$T/esde-uninstall.sh" -H "$H" > "$W/o" 2>&1
+check "second uninstall: nothing to do" has "$W/o" "Nothing recorded"
+# changed since: a repointed link and a user file in the ROM folder stay
+"$T/esde-roms.sh" -H "$H" -r "$R" switch="$G" > /dev/null 2>&1
+ln -sfn "$U/dl" "$R/switch"; : > "$R/my-notes.txt"
+esde_setting_set "$H/settings/es_settings.xml" string ROMDirectory "~/old"
+"$T/esde-roms.sh" -H "$H" -r "$R" snes="$G" > /dev/null 2>&1
+"$T/esde-uninstall.sh" -H "$H" > "$W/o" 2>&1
+check "repointed link left alone" [ "$(readlink -f "$R/switch")" = "$U/dl" ]
+check "our other link removed" [ ! -e "$R/snes" ]
+check "ROM folder with your files kept" [ -f "$R/my-notes.txt" ]
+check "kept things reported" has "$W/o" "now points elsewhere"
+# purge, with a backup
+"$T/esde-uninstall.sh" --purge --backup "$U/backup.tar.gz" -H "$H" > "$W/o" 2>&1
+check "purge deletes the data folder" [ ! -e "$H" ]
+check "backup made first" tar -tzf "$U/backup.tar.gz" home/gamelists/switch/gamelist.xml
+mkdir -p "$U/notesde/stuff"
+"$T/esde-uninstall.sh" --purge -H "$U/notesde" > "$W/o" 2>&1
+check "purge refuses a folder that isn't ES-DE's" [ -d "$U/notesde/stuff" ]
+"$T/esde-uninstall.sh" --backup "$U/b2.tar.gz" -H "$H" > "$W/o" 2>&1
+check "--backup without --purge refused" [ $? -ne 0 ]
 
 echo
 echo "$PASS passed, $FAIL failed"

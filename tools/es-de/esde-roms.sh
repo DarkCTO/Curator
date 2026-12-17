@@ -13,6 +13,7 @@
 # An existing <system> link is repointed. An existing real folder is only
 # replaced when it holds nothing but ES-DE's own systeminfo.txt (what
 # "Create system directories" makes); anything else is left alone.
+# Every change is recorded so esde-uninstall.sh can undo it.
 #
 #   -n         dry run: say what would happen, change nothing
 #   -r <dir>   ROM folder (default: ES-DE's current setting, else ~/ROMs)
@@ -65,6 +66,7 @@ if [ "$UNLINK" -eq 1 ]; then
         if [ -L "$link" ]; then
             say "remove link $sys -> $(esde_tilde "$(readlink "$link")")"
             act rm -f "$link"; changed=$((changed + 1))
+            [ "$DRY" -eq 1 ] || manifest_remove romlink "$link"
         elif [ -e "$link" ]; then
             echo "  $sys is a real folder, not a link: left alone" >&2; rc=1
         else
@@ -75,7 +77,10 @@ if [ "$UNLINK" -eq 1 ]; then
     exit "$rc"
 fi
 
-if [ ! -d "$ROM_DIR" ]; then say "create $(esde_tilde "$ROM_DIR")"; act mkdir -p "$ROM_DIR"; fi
+if [ ! -d "$ROM_DIR" ]; then
+    say "create $(esde_tilde "$ROM_DIR")"; act mkdir -p "$ROM_DIR"
+    [ "$DRY" -eq 1 ] || manifest_add romdir "$ROM_DIR"
+fi
 for arg in "${ARGS[@]}"; do
     sys="${arg%%=*}"; dir="${arg#*=}"
     if [ "$sys" = "$arg" ] || ! valid_system "$sys"; then
@@ -94,12 +99,14 @@ for arg in "${ARGS[@]}"; do
         fi
         say "repoint $sys -> $(esde_tilde "$dir") (was $(esde_tilde "$(readlink "$link")"))"
         act ln -sfn "$dir" "$link"; changed=$((changed + 1))
+        [ "$DRY" -eq 1 ] || manifest_add romlink "$link" "$dir"
     elif [ -d "$link" ]; then
         if only_systeminfo "$link"; then
             say "replace ES-DE's empty $sys folder with a link -> $(esde_tilde "$dir")"
             if [ "$DRY" -eq 0 ]; then
                 rm -f "$link/systeminfo.txt" && rmdir "$link" && ln -s "$dir" "$link" \
                     || { echo "  $sys: couldn't replace the folder" >&2; rc=1; continue; }
+                manifest_add romlink "$link" "$dir"
             fi
             changed=$((changed + 1))
         else
@@ -112,12 +119,14 @@ for arg in "${ARGS[@]}"; do
     else
         say "link $sys -> $(esde_tilde "$dir")"
         act ln -s "$dir" "$link"; changed=$((changed + 1))
+        [ "$DRY" -eq 1 ] || manifest_add romlink "$link" "$dir"
     fi
 done
 
 current="$(esde_setting_get "$SETTINGS" ROMDirectory 2>/dev/null || true)"
 if [ "$(esde_expand "${current:-~/ROMs}")" != "$ROM_DIR" ] || [ -z "$current" ]; then
     say "set ES-DE's ROMDirectory to $(esde_tilde "$ROM_DIR") in $(esde_tilde "$SETTINGS")"
+    [ "$DRY" -eq 1 ] || manifest_add setting "$SETTINGS" ROMDirectory "${current:--}"
     act esde_setting_set "$SETTINGS" string ROMDirectory "$(esde_tilde "$ROM_DIR")"
 fi
 echo "$changed link(s) $([ "$DRY" -eq 1 ] && echo "would change" || echo changed)."

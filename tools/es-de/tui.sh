@@ -16,6 +16,8 @@
 #   Scrape       game metadata and media from ScreenScraper (not yet: it
 #                needs ScreenScraper developer credentials)
 #   Launch       start ES-DE
+#   Uninstall    undo all of the above (esde-uninstall.sh): ES-DE, emulator
+#                links, ROM folder links, settings; optionally ES-DE's data
 #
 # The systems it knows come from Curator's game tools: a tool whose tui.sh
 # says "# curator-esde-system: <system>" provides that system's games
@@ -35,6 +37,7 @@ else STANDALONE=1; TUI_BACKTITLE="ES-DE"; fi
 INSTALL_SH="$ESDE_TOOL_DIR/esde-install.sh"
 ROMS_SH="$ESDE_TOOL_DIR/esde-roms.sh"
 GAMELIST_SH="$ESDE_TOOL_DIR/esde-gamelist.sh"
+UNINSTALL_SH="$ESDE_TOOL_DIR/esde-uninstall.sh"
 LOG_DIR="$ESDE_TOOL_DIR/logs"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/curator"
 CONF="$CONF_DIR/es-de.conf"
@@ -197,7 +200,7 @@ setup_screen() {
             app)  pick_setting_dir APP_DIR "App folder" "~/Applications"; [ -n "$APP_DIR" ] || APP_DIR="~/Applications"; save_settings ;;
             data) pick_setting_dir DATA_DIR "ES-DE data folder" "~/ES-DE" ;;
             rom)  pick_setting_dir ROM_DIR "ES-DE ROM folder" "ES-DE's setting, else ~/ROMs" ;;
-            logs) logs_menu "Logs" install roms gamelist ;;
+            logs) logs_menu "Logs" install roms gamelist uninstall ;;
         esac
     done
 }
@@ -386,6 +389,41 @@ gamelists_screen() {
     done
 }
 
+# ---------------------------------------------------------------- Uninstall
+
+uninstall_screen() {
+    local choice data backup
+    while true; do
+        data="$(data_dir)"
+        choice="$(tui_menu "Uninstall" "Undoes what this tool set up: the ES-DE AppImage it downloaded, the emulator links (or moves) it made, the system links in the ROM folder, the ROM folder if it created it, and ES-DE's ROM folder setting. Your game files are never touched. Changes made since are left alone.
+ES-DE's data ($(tui_tilde "$data"): settings, gamelists, scraped media) is kept unless you choose to delete it." \
+            "preview" ">> Preview: what would be removed (nothing is changed)" \
+            "run"     ">> Uninstall, keeping ES-DE's data" \
+            "ppre"    ">> Preview: uninstall and delete ES-DE's data" \
+            "purge"   ">> Uninstall and delete ES-DE's data" \
+            "logs"    "   Logs of past runs")" || return
+        case "$choice" in
+            preview) show_preview "Uninstall preview" "$UNINSTALL_SH" -n -H "$data" ;;
+            ppre)    show_preview "Uninstall + delete data preview" "$UNINSTALL_SH" -n --purge -H "$data" ;;
+            run)
+                tui_yesno "Uninstall" "Uninstall what this tool set up, keeping ES-DE's data in $(tui_tilde "$data")?" "Uninstall" "Cancel" || continue
+                run_job "Uninstall" uninstall "$UNINSTALL_SH" -H "$data" ;;
+            purge)
+                backup="$HOME/ES-DE-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
+                if tui_yesno "Back up first?" "Save ES-DE's data folder $(tui_tilde "$data") (gamelists, scraped media, settings) to
+$(tui_tilde "$backup")
+before deleting it?" "Back up" "No backup"; then
+                    tui_yesno "Uninstall" "Uninstall, back up $(tui_tilde "$data") to $(tui_tilde "$backup"), then delete it?" "Uninstall" "Cancel" || continue
+                    run_job "Uninstall" uninstall "$UNINSTALL_SH" --purge --backup "$backup" -H "$data"
+                else
+                    tui_yesno "Uninstall" "Uninstall and DELETE $(tui_tilde "$data") with no backup? Gamelists and scraped media there will be gone." "Delete" "Cancel" || continue
+                    run_job "Uninstall" uninstall "$UNINSTALL_SH" --purge -H "$data"
+                fi ;;
+            logs) logs_menu "Uninstall logs" uninstall ;;
+        esac
+    done
+}
+
 # ---------------------------------------------------------------- main
 
 scrape_screen() {
@@ -417,7 +455,8 @@ ES-DE: $([ -n "$app" ] && tui_tilde "$app" || echo "not installed")   ROM folder
             "ROMs"      "ROM folders: link your game folders in, one per system" \
             "Gamelists" "Name games, link game folders, hide updates and DLC" \
             "Scrape"    "Game metadata and media from ScreenScraper (planned)" \
-            "Launch"    "Start ES-DE")" || break
+            "Launch"    "Start ES-DE" \
+            "Uninstall" "Remove ES-DE and undo this tool's setup")" || break
         case "$choice" in
             Setup)     setup_screen ;;
             Install)   install_screen ;;
@@ -425,6 +464,7 @@ ES-DE: $([ -n "$app" ] && tui_tilde "$app" || echo "not installed")   ROM folder
             Gamelists) gamelists_screen ;;
             Scrape)    scrape_screen ;;
             Launch)    launch_esde ;;
+            Uninstall) uninstall_screen ;;
         esac
     done
     [ "$STANDALONE" -eq 1 ] && clear

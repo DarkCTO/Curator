@@ -82,3 +82,51 @@ esde_rom_dir() {
 esde_running() {
     pgrep -x es-de >/dev/null 2>&1 || pgrep -f '^[^ ]*/ES-DE[^/ ]*\.AppImage( |$)' >/dev/null 2>&1
 }
+
+# ---------------------------------------------------------------- manifest
+# Everything the install and ROM folder scripts change is recorded here, so
+# esde-uninstall.sh can undo exactly that and nothing else. One change per
+# line, tab-separated:
+#   appimage <path>                      ES-DE AppImage we downloaded
+#   link     <path> <source>             emulator AppImage we linked
+#   moved    <path> <original path>      emulator AppImage we moved
+#   romdir   <path>                      ROM folder we created
+#   romlink  <path> <target>             system link we made
+#   setting  <file> <name> <old value>   setting we changed (old value "-"
+#                                        when it wasn't set); first change
+#                                        only, so uninstall restores it
+esde_manifest() { printf '%s/curator/es-de-installed.tsv' "${XDG_CONFIG_HOME:-$HOME/.config}"; }
+
+# manifest_add <kind> <path> [<extra>...] - records a change, replacing an
+# earlier record of the same kind and path (a setting keeps its first one).
+manifest_add() {
+    local m kind="$1" path="$2" tmp line
+    m="$(esde_manifest)"
+    mkdir -p "$(dirname "$m")"
+    line="$kind"$'\t'"$path"
+    shift 2
+    local x; for x in "$@"; do line+=$'\t'"$x"; done
+    if [ "$kind" = setting ] && [ -f "$m" ] \
+        && awk -F'\t' -v p="$path" -v n="$1" '$1 == "setting" && $2 == p && $3 == n { f = 1 } END { exit !f }' "$m"; then
+        return 0
+    fi
+    manifest_remove "$kind" "$path"
+    printf '%s\n' "$line" >> "$m"
+}
+
+# manifest_remove <kind> <path> - forgets a record.
+manifest_remove() {
+    local m tmp
+    m="$(esde_manifest)"
+    [ -f "$m" ] || return 0
+    tmp="$(mktemp "$m.XXXXXX")"
+    awk -F'\t' -v k="$1" -v p="$2" '!($1 == k && $2 == p)' "$m" > "$tmp" && mv "$tmp" "$m"
+}
+
+# esde_setting_remove <settings file> <name> - removes a setting line.
+esde_setting_remove() {
+    [ -f "$1" ] || return 0
+    local tmp
+    tmp="$(mktemp "$1.XXXXXX")"
+    grep -v -F "name=\"$2\"" "$1" > "$tmp"; mv "$tmp" "$1"
+}
