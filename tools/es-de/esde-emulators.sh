@@ -4,6 +4,7 @@
 # Usage: esde-emulators.sh [options] status [--tsv] <system>[=<games folder>]...
 #        esde-emulators.sh [options] setup [--emulator <NAME>] <system>[=<games folder>]...
 #        esde-emulators.sh [options] update
+#        esde-emulators.sh [options] controllers [setup]
 #
 # Each ES-DE system has a default emulator: the first command for it in
 # ES-DE's es_systems.xml (read from the installed ES-DE, so it matches the
@@ -37,6 +38,12 @@
 #           emulator reads them unless you have your own there already.
 #   update  replaces the emulators Curator downloaded with their latest
 #           release, if newer. Emulators you installed are left alone.
+#   controllers
+#           the game controllers connected now, and whether the RetroArch
+#           ES-DE runs has a profile mapping each (without one, RetroArch
+#           ignores the controller and only the keyboard works). "setup"
+#           installs libretro's controller profiles where that RetroArch
+#           reads them; setting up RetroArch does this too.
 #
 # Everything it adds is recorded so esde-uninstall.sh can remove it again.
 #
@@ -67,7 +74,7 @@ while [ $# -gt 0 ]; do
         --tsv) TSV=1; shift ;;
         --emulator) WANT="${2^^}"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
-        status|setup|update) [ -z "$CMD" ] && CMD="$1" || ARGS+=("$1"); shift ;;
+        status|setup|update|controllers) [ -z "$CMD" ] && CMD="$1" || ARGS+=("$1"); shift ;;
         -*) echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
         *) ARGS+=("$1"); shift ;;
     esac
@@ -655,10 +662,167 @@ setup_retroarch() {
         fi
         fetch_core "$core" "$dir" || { rc=1; return 1; }
     fi
+    # its controller profiles (once per run: several systems share RetroArch)
+    if [ -z "${PADS_DONE:-}" ]; then
+        PADS_DONE=1
+        pad_setup "$found" || rc=1
+    fi
     if [ "$DRY" -eq 0 ]; then
         [ -n "$(find_emulator RETROARCH)" ] || { echo "    ES-DE still wouldn't find RetroArch." >&2; rc=1; }
         [ -z "$1" ] || [ "$1" = "-" ] || find_core "$1" > /dev/null || { echo "    ES-DE still wouldn't find the core $1." >&2; rc=1; }
     fi
+}
+
+# ---------------------------------------------------------------- controllers
+#
+# RetroArch maps a controller only when one of its controller profiles
+# (autoconfig .cfg files: buttons and axes, per input driver) matches the
+# controller's name or USB ids; without one, a connected pad does nothing
+# and only the keyboard works. Distribution packages often ship none, so
+# Curator installs libretro's set (the same file RetroArch's Online Updater
+# fetches: "Update Controller Profiles"; HTTPS only, no checksum is
+# published; text files, each checked to hold only input settings) into the
+# folder the RetroArch ES-DE runs reads them from. Only Linux's drivers
+# (udev, sdl2, sdl3, linuxraw) are kept. Profiles you have are kept.
+
+AUTOCONFIG_URL="${ESDE_AUTOCONFIG_URL:-https://buildbot.libretro.com/assets/frontend/autoconfig.zip}"
+INPUT_DEVICES="${ESDE_INPUT_DEVICES:-/proc/bus/input/devices}"
+PAD_DRIVERS="udev sdl2 sdl3 linuxraw"
+
+# controllers - the game controllers connected now, one per line:
+# "<name><TAB><vendor id><TAB><product id>" (decimal, as RetroArch writes them)
+controllers() {
+    [ -r "$INPUT_DEVICES" ] || return 0
+    awk '
+        /^I:/ { v = p = ""; for (i = 2; i <= NF; i++) { if ($i ~ /^Vendor=/) v = substr($i, 8); if ($i ~ /^Product=/) p = substr($i, 9) } }
+        /^N: Name=/ { n = substr($0, 10); gsub(/^"|"$/, "", n) }
+        /^H: Handlers=/ { js = ($0 ~ /[ =]js[0-9]+/) }
+        /^$/ { if (js) printf "%s\t%d\t%d\n", n, strtonum("0x" v), strtonum("0x" p); js = 0 }
+        END { if (js) printf "%s\t%d\t%d\n", n, strtonum("0x" v), strtonum("0x" p) }' "$INPUT_DEVICES"
+}
+
+# ra_cfg_get <retroarch.cfg> <key> - a setting's value, if set
+ra_cfg_get() { [ -f "$1" ] && sed -n "s/^$2 *= *\"\\(.*\\)\"\$/\\1/p" "$1" | tail -n1; }
+
+# ra_dirs <RetroArch path> - sets RA_CFG (its retroarch.cfg), RA_AUTOCONF
+# (where it reads controller profiles) and RA_PADDRV (its joypad driver)
+ra_dirs() {
+    local home="$HOME" dir v
+    case "$1" in
+        *org.libretro.RetroArch*) dir="$HOME/.var/app/org.libretro.RetroArch/config/retroarch" ;;
+        *) if [ -d "$1.home" ] || [ "$1" = "$APP_DIR/$RA_NAME" ]; then
+               home="$1.home"; dir="$home/.config/retroarch"   # the AppImage's portable home
+           else dir="${XDG_CONFIG_HOME:-$HOME/.config}/retroarch"; fi ;;
+    esac
+    RA_CFG="$dir/retroarch.cfg"
+    v="$(ra_cfg_get "$RA_CFG" joypad_autoconfig_dir)"
+    case "$v" in
+        "~/"*) RA_AUTOCONF="$home/${v#\~/}" ;;
+        /*)    RA_AUTOCONF="$v" ;;
+        *)     RA_AUTOCONF="$dir/autoconfig" ;;   # unset, "default" or relative to RetroArch's own folder
+    esac
+    RA_PADDRV="$(ra_cfg_get "$RA_CFG" input_joypad_driver)"; RA_PADDRV="${RA_PADDRV:-udev}"
+}
+
+# pad_profile <autoconfig dir> <driver> <name> <vendor> <product> - the
+# profile RetroArch would pick (USB ids first, then the name)
+pad_profile() {
+    local d="$1/$2" f
+    [ -d "$d" ] || return 1
+    f="$(grep -lsE "^input_vendor_id *= *\"$4\"" "$d"/*.cfg | xargs -r -d '\n' grep -lsE "^input_product_id *= *\"$5\"" | head -n1)"
+    [ -n "$f" ] || f="$(grep -lsF "input_device = \"$3\"" "$d"/*.cfg | head -n1)"
+    [ -n "$f" ] && printf '%s\n' "$f"
+}
+
+# pad_report <autoconfig dir> <driver> - each connected controller, and
+# whether RetroArch has a profile for it; 1 when one hasn't
+pad_report() {
+    local name v p f label miss=0 n=0
+    while IFS=$'\t' read -r name v p; do
+        [ -n "$name" ] || continue
+        n=$((n + 1))
+        if f="$(pad_profile "$1" "$2" "$name" "$v" "$p")"; then
+            label="$(ra_cfg_get "$f" input_device_display_name)"
+            echo "    Controller: $name - mapped ($2/$(basename "$f")${label:+: $label})"
+        else
+            miss=1
+            echo "    Controller: $name (USB $(printf '%04x:%04x' "$v" "$p")) - no profile for RetroArch's $2 driver: map it once in RetroArch (Settings > Input > RetroPad Binds > Port 1 Controls > Set All Controls, then Save Controller Profile)"
+        fi
+    done < <(controllers)
+    [ "$n" -gt 0 ] || echo "    No game controller connected right now (plug it in and run this again to check it)."
+    return "$miss"
+}
+
+# pad_settings - RetroArch settings that would keep controllers from working
+pad_settings() {
+    [ "$(ra_cfg_get "$RA_CFG" input_autodetect_enable)" != false ] \
+        || echo "    Note: controller autoconfiguration is off in $(esde_tilde "$RA_CFG"): turn on Settings > Input > Auto-Configure (or set input_autodetect_enable = \"true\" while RetroArch is closed)." >&2
+    case "$RA_PADDRV" in
+        null|"") echo "    Note: RetroArch's joypad driver is \"$RA_PADDRV\": choose udev in Settings > Drivers > Controller." >&2 ;;
+        udev|sdl2|sdl3|linuxraw) ;;
+        *) echo "    Note: RetroArch's joypad driver is \"$RA_PADDRV\"; Curator installs profiles for udev, sdl2, sdl3 and linuxraw." >&2 ;;
+    esac
+}
+
+# pad_setup <RetroArch path> - installs or refreshes the controller
+# profiles where that RetroArch reads them, then reports the controllers
+pad_setup() {
+    local f bad=0 n
+    ra_dirs "$1"
+    echo "    Controller profiles: $(esde_tilde "$RA_AUTOCONF") (RetroArch's $RA_PADDRV driver)"
+    if [ "$DRY" -eq 1 ]; then
+        say "download $AUTOCONFIG_URL (libretro's controller profiles) and add the Linux ones to $(esde_tilde "$RA_AUTOCONF")"
+    else
+        safe_url "$AUTOCONFIG_URL" || { echo "    Unexpected address: $AUTOCONFIG_URL" >&2; return 1; }
+        rm -rf "$TMPD/ac" "$TMPD/ac.zip"; mkdir -p "$TMPD/ac"
+        curl -fsSL -m 300 --max-filesize 50000000 -o "$TMPD/ac.zip" "$AUTOCONFIG_URL" || { echo "    Couldn't download the controller profiles ($AUTOCONFIG_URL)." >&2; return 1; }
+        # (unzip's patterns: only the Linux drivers' .cfg files)
+        local -a pats=(); for f in $PAD_DRIVERS; do pats+=("$f/*.cfg"); done
+        unzip -q -o "$TMPD/ac.zip" "${pats[@]}" -d "$TMPD/ac" 2>/dev/null
+        rm -f "$TMPD/ac.zip"
+        # each must be a plain profile: comments, input_* settings (quoted
+        # or a bare word, maybe a trailing comment), and SDL's controller
+        # database lines (GUID,name,mapping...)
+        local ok='^[[:space:]]*(#.*|input_[A-Za-z0-9_]+[[:space:]]*=[[:space:]]*("[^"]*"|[A-Za-z0-9_.+~-]+)[[:space:]]*(#.*)?|([0-9a-fA-F]{32}|xinput),[^"`$;|&<>]*)?'$'\r''?$'
+        while IFS= read -r -d '' f; do
+            if [ -L "$f" ] || grep -qvE "$ok" "$f"; then
+                rm -f "$f"; bad=$((bad + 1))
+            fi
+        done < <(find "$TMPD/ac" -type f -print0)
+        find "$TMPD/ac" ! -type d ! -name '*.cfg' -delete
+        n="$(find "$TMPD/ac" -type f | wc -l)"
+        [ "$n" -gt 0 ] || { echo "    The download held no controller profiles for Linux." >&2; return 1; }
+        [ "$bad" -eq 0 ] || echo "    Skipped $bad file(s) that aren't plain controller profiles." >&2
+        make_dir "$RA_AUTOCONF" RETROARCH && place_tree "$TMPD/ac" "$RA_AUTOCONF" || { echo "    Couldn't write to $(esde_tilde "$RA_AUTOCONF")." >&2; return 1; }
+        rm -rf "$TMPD/ac"
+        echo "    Installed $n controller profiles (RetroArch picks one by itself when a controller is plugged in)."
+    fi
+    pad_settings
+    if [ "$DRY" -eq 1 ]; then return 0; fi
+    pad_report "$RA_AUTOCONF" "$RA_PADDRV" || true
+    pgrep -x retroarch > /dev/null 2>&1 && echo "    RetroArch is running: restart it (or unplug and plug in the controller) to pick up the profiles."
+    return 0
+}
+
+# controllers_cmd [setup] - the controllers connected now and whether the
+# RetroArch ES-DE runs maps them; "setup" installs the profiles first
+controllers_cmd() {
+    local ra
+    ra="$(find_emulator RETROARCH)" || { echo "RetroArch isn't installed (set up a system that uses it first)."; ra=""; }
+    if [ "${ARGS[0]:-}" = setup ]; then
+        [ -n "$ra" ] || { rc=1; return; }
+        echo "==> RetroArch controllers ($(esde_tilde "$ra"))"
+        pad_setup "$ra" || rc=1
+        return
+    fi
+    if [ -z "$ra" ]; then
+        controllers | while IFS=$'\t' read -r n v p; do echo "    Controller: $n"; done
+        return
+    fi
+    ra_dirs "$ra"
+    echo "RetroArch: $(esde_tilde "$ra"); controller profiles in $(esde_tilde "$RA_AUTOCONF") ($RA_PADDRV driver)"
+    pad_settings
+    pad_report "$RA_AUTOCONF" "$RA_PADDRV" || echo "  (esde-emulators.sh controllers setup installs libretro's controller profiles)"
 }
 
 # ---------------------------------------------------------------- setting it up
@@ -835,12 +999,13 @@ setup_one() {
 [ "$DRY" -eq 1 ] && [ "$CMD" != status ] && echo "Dry run: nothing will be changed."
 command -v jq >/dev/null || { echo "jq is needed." >&2; exit 1; }
 esde_resources || exit 1
-[ "$TSV" -eq 1 ] || [ "$CMD" = update ] || echo "ES-DE's system list: $RES_FROM"
+[ "$TSV" -eq 1 ] || [ "$CMD" = update ] || [ "$CMD" = controllers ] || echo "ES-DE's system list: $RES_FROM"
 case "$CMD" in
     status|setup)
         [ "${#ARGS[@]}" -gt 0 ] || { echo "Name at least one system, e.g. switch=~/Games/Switch." >&2; exit 1; }
         if [ "$CMD" = status ]; then for_systems status_one
         else command -v curl >/dev/null || { echo "curl is needed." >&2; exit 1; }; for_systems setup_one; fi ;;
+    controllers) controllers_cmd ;;
     update)
         m="$(esde_manifest)"
         names="$( [ -f "$m" ] && awk -F'\t' '$1 == "emulator" && !s[$3]++ { print $3 }' "$m")"
@@ -852,5 +1017,5 @@ case "$CMD" in
             install_latest "$n" || rc=1
         done ;;
 esac
-[ "$CMD" = status ] || { [ "$rc" -eq 0 ] && echo "Done$([ "$DRY" -eq 1 ] && echo " (dry run)")." || echo "Finished with problems (see above)."; }
+[ "$CMD" = status ] || { [ "$CMD" = controllers ] && [ "${ARGS[0]:-}" != setup ]; } || { [ "$rc" -eq 0 ] && echo "Done$([ "$DRY" -eq 1 ] && echo " (dry run)")." || echo "Finished with problems (see above)."; }
 exit "$rc"

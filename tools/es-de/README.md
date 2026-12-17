@@ -140,6 +140,26 @@ there is one. `update` updates Curator's AppImage, adding new assets to its
 and the downloaded cores but keeps the `.home` folder (your settings and
 saves), and prints how to remove any system packages it installed.
 
+**Controllers.** RetroArch uses a controller only when it has a profile
+for it (an autoconfig file saying which button is which, per input
+driver); without one, a connected Xbox pad does nothing and only the
+keyboard works. Distribution packages often ship no profiles (Arch's
+doesn't), so setting up RetroArch also installs libretro's controller
+profiles, the same `autoconfig.zip` RetroArch's Online Updater fetches,
+into the folder the RetroArch ES-DE runs reads them from
+(`joypad_autoconfig_dir`: `~/.config/retroarch/autoconfig`, the
+AppImage's `.home`, or the Flatpak's). Only the Linux drivers' folders
+(udev, sdl2, sdl3, linuxraw) are kept. The buildbot publishes no checksum,
+so each file is checked to hold nothing but input settings before it's
+installed. Profiles of yours are never replaced. RetroArch then picks the
+right profile by itself whenever a controller is plugged in.
+`esde-emulators.sh controllers` (Emulators > Controllers in the menu)
+lists the controllers connected now and whether RetroArch maps each one;
+for one it doesn't, it says how to map it once in RetroArch. It also
+points out settings that stop controllers from working (autoconfiguration
+off, the `null` joypad driver). `controllers setup` installs or refreshes
+the profiles, and uninstalling removes them.
+
 **Other standalone emulators.** AppImages come first: `emulators.tsv` lists
 where each emulator's own release page is, and Curator downloads the
 AppImage when the project publishes one (xemu, Vita3K, Cemu, EKA2L1, PCSX2,

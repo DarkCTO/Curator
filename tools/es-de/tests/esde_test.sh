@@ -469,6 +469,18 @@ EOF
     }
     em() { "$T/esde-emulators.sh" "$@"; }
     AP="$HOME/Applications"
+    # controllers: a stand-in for /proc/bus/input/devices, a local profile set
+    printf 'I: Bus=0003 Vendor=045e Product=028e Version=0110\nN: Name="Microsoft X-Box 360 pad"\nH: Handlers=event21 js0\n\nI: Bus=0011 Vendor=0001 Product=0001 Version=ab83\nN: Name="AT Translated Set 2 keyboard"\nH: Handlers=sysrq kbd event3 leds\n\nI: Bus=0003 Vendor=1234 Product=5678 Version=0100\nN: Name="Weird Pad"\nH: Handlers=event22 js1\n' > "$W/input-devices"
+    python3 -I - "$W/autoconfig.zip" <<'PYEOF'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.writestr("udev/Microsoft X-Box 360 pad.cfg", 'input_driver = "udev"\ninput_device = "Microsoft X-Box 360 pad"\ninput_device_display_name = "Xbox 360 Controller"\ninput_vendor_id = "1118"\ninput_product_id = "654"\ninput_b_btn = "0"\ninput_l3_btn = null # none\n')
+    z.writestr("udev/Bad.cfg", 'input_device = "x"\n$(touch /tmp/pwned)\n')
+    z.writestr("sdl2/Some Pad.cfg", 'input_driver = "sdl2"\ninput_device = "Some Pad"\n')
+    z.writestr("android/Phone.cfg", 'input_driver = "android"\n')
+    z.writestr("udev/readme.txt", 'not a profile')
+PYEOF
+    export ESDE_INPUT_DEVICES="$W/input-devices" ESDE_AUTOCONFIG_URL="file://$W/autoconfig.zip"
     mkalpha 1.0
     em status --tsv fakesys="$W/fgames" > "$W/o"
     check "status: games counted by ES-DE's extensions" [ "$(grep ^SYSTEM "$W/o" | cut -f3)" = 2 ]
@@ -552,6 +564,23 @@ PYEOF
     rem setup retrosys > "$W/o" 2>&1
     check "RetroArch: installed with its core's package" [ $? -eq 0 ] && [ -x "$W/bin/curator-test-retroarch" ] && [ -f "$W/corepkg/fake_libretro.so" ]
     check "RetroArch: packages recorded for uninstall" grep -q $'^package\tretroarch\tcustom$' "$(esde_manifest)" && grep -q $'^package\tlibretro-fake\tcustom$' "$(esde_manifest)"
+    RAC="$XDG_CONFIG_HOME/retroarch/autoconfig"
+    check "controllers: libretro's Linux profiles installed where RetroArch reads them" [ -f "$RAC/udev/Microsoft X-Box 360 pad.cfg" ] && [ -f "$RAC/sdl2/Some Pad.cfg" ]
+    check "controllers: other systems' drivers and non-profiles left out" [ ! -e "$RAC/android" ] && [ ! -e "$RAC/udev/readme.txt" ]
+    check "controllers: a file that isn't a plain profile skipped" [ ! -e "$RAC/udev/Bad.cfg" ] && has "$W/o" "Skipped 1 file"
+    check "controllers: a connected pad with a profile reported mapped" has "$W/o" "Microsoft X-Box 360 pad - mapped (udev/Microsoft X-Box 360 pad.cfg: Xbox 360 Controller)"
+    check "controllers: a pad without one, with how to map it" has "$W/o" "Weird Pad (USB 1234:5678) - no profile" && not has "$W/o" "AT Translated"
+    check "controllers: profiles recorded for uninstall" grep -q $'^emufile\t'"$RAC/udev/Microsoft X-Box 360 pad.cfg"$'\t' "$(esde_manifest)"
+    printf 'input_device = "Weird Pad"\ninput_b_btn = "1"\n' > "$RAC/udev/Weird Pad.cfg"
+    printf 'input_device = "mine"\n' > "$RAC/sdl2/Some Pad.cfg"
+    rem controllers > "$W/o" 2>&1
+    check "controllers status: your own profile found (by name)" has "$W/o" "Weird Pad - mapped (udev/Weird Pad.cfg)"
+    rem controllers setup > "$W/o" 2>&1
+    check "controllers setup again: your changed profile kept" [ "$(cat "$RAC/sdl2/Some Pad.cfg")" = 'input_device = "mine"' ] && has "$W/o" "Kept"
+    printf 'input_joypad_driver = "null"\ninput_autodetect_enable = "false"\n' > "$XDG_CONFIG_HOME/retroarch/retroarch.cfg"
+    rem controllers > "$W/o" 2>&1
+    check "controllers: settings that keep pads from working pointed out" has "$W/o" "autoconfiguration is off" && has "$W/o" 'joypad driver is "null"'
+    rm -f "$XDG_CONFIG_HOME/retroarch/retroarch.cfg"
     rem setup retrosys > "$W/o" 2>&1
     check "RetroArch again: found, core found, nothing installed" has "$W/o" "Found RETROARCH" && has "$W/o" "Core fake_libretro.so:" && [ "$(wc -l < "$W/pkgstate")" -eq 2 ]
     rem setup retro2 > "$W/o" 2>&1
@@ -563,6 +592,8 @@ PYEOF
     check "uninstall: system packages left to you, with the command" has "$W/o" "system packages Curator installed with custom: retroarch libretro-fake"
     check "uninstall: the downloaded core deleted" [ ! -e "$HOME/.config/retroarch/cores/other_libretro.so" ]
     check "uninstall: packages forgotten" not grep -qs '^package' "$(esde_manifest)"
+    check "uninstall: controller profiles deleted, yours kept" [ ! -e "$RAC/udev/Microsoft X-Box 360 pad.cfg" ] && [ -f "$RAC/udev/Weird Pad.cfg" ] && [ -f "$RAC/sdl2/Some Pad.cfg" ]
+    rm -rf "$RAC"
     # RetroArch's AppImage from a local fake buildbot (needs bsdtar to make and unpack the .7z)
     if [ "$(uname -m)" = x86_64 ] && command -v bsdtar > /dev/null; then
         rm -f "$W/pkgstate"; rm -rf "$W/bin"

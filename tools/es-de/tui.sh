@@ -460,6 +460,19 @@ $([ "$def" = yes ] && echo "ES-DE's default for $sys." || echo "An alternative f
     esac
 }
 
+controllers_menu() {
+    local choice
+    while true; do
+        choice="$(tui_menu "Controllers" "RetroArch uses a controller only when it has a profile for it (which buttons are which); without one, only the keyboard works. Curator installs libretro's controller profiles where the RetroArch ES-DE runs reads them (setting up RetroArch does this too)." \
+            "check" ">> Check: the controllers connected now, and whether RetroArch maps them" \
+            "setup" ">> Install or update the controller profiles")" || return
+        case "$choice" in
+            check) show_preview "Controllers" "$EMU_SH" -d "$APP_DIR" -H "$(data_dir)" controllers ;;
+            setup) run_job "Controller profiles" emulators "$EMU_SH" -d "$APP_DIR" -H "$(data_dir)" controllers setup ;;
+        esac
+    done
+}
+
 emulators_screen() {
     local choice state tmp line
     local -a f
@@ -495,6 +508,7 @@ Reading ES-DE's system list..."
         items+=("preview" ">> Preview: what Set up would do (nothing is changed)"
                 "setup"   ">> Set up the default emulator of each system with games"
                 "update"  ">> Update the emulators Curator downloaded"
+                "pads"    "   Controllers: check that RetroArch maps yours"
                 "own"     "   Add your own emulator AppImage (link it where ES-DE finds it)"
                 "logs"    "   Logs of past runs")
         choice="$(tui_menu "Emulators" "ES-DE starts each system's games in its default emulator (*), e.g. Eden for the Switch; the others are alternatives. Curator gets the default for each system you have games for: the AppImage from the emulator's own release page when there is one, else the system's package or its Flatpak; and sets it up (e.g. copies the Switch keys). Emulators you have already are used as they are." "${items[@]}")" || return
@@ -505,6 +519,7 @@ Reading ES-DE's system list..."
                 run_job "Set up emulators" emulators "$EMU_SH" -d "$APP_DIR" -H "$(data_dir)" setup "${ROMS_ARGS[@]}" ;;
             update)  run_job "Update emulators" emulators "$EMU_SH" -d "$APP_DIR" -H "$(data_dir)" update ;;
             own)     add_emulator ;;
+            pads)    controllers_menu ;;
             logs)    logs_menu "Emulator logs" emulators install ;;
             *:*)
                 IFS=$'\t' read -r -a f <<< "${row[$choice]}"
