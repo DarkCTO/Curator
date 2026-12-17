@@ -109,14 +109,19 @@ cache_dir() { if [ -n "$CACHE_DIR" ]; then esde_expand "$CACHE_DIR"; else printf
 # ---------------------------------------------------------------- systems
 
 # discover_systems - fills SYSTEMS (names) and SYS_TOOL[system] (tui.sh)
-# from the game tools next to this one (or in Curator).
+# from the game tools next to this one (or in Curator), then adds the
+# system folders a generic tool ("# curator-esde-generic: yes", e.g. Other
+# systems) finds in the games folder: SYS_GENERIC[system]=1 and
+# SYS_FOUND[system]=<folder>.
 discover_systems() {
-    SYSTEMS=(); declare -gA SYS_TOOL=()
-    local root t s
+    SYSTEMS=(); declare -gA SYS_TOOL=() SYS_GENERIC=() SYS_FOUND=()
+    local root t s d n full
+    local -a generic=()
     for root in "${CURATOR_ROOT:-}/tools" "$ESDE_TOOL_DIR/.."; do
         [ -d "$root" ] || continue
         for t in "$root"/*/tui.sh; do
             [ -f "$t" ] || continue
+            grep -q '^# curator-esde-generic: *yes' "$t" && generic+=("$(readlink -f "$t")")
             for s in $(sed -n 's/^# curator-esde-system: *//p' "$t"); do
                 [[ "$s" =~ ^[a-z0-9_-]+$ ]] || continue
                 [ -n "${SYS_TOOL[$s]:-}" ] && continue
@@ -124,12 +129,20 @@ discover_systems() {
             done
         done
     done
+    [ "${#generic[@]}" -gt 0 ] || return 0
+    # its own games folder setting, else Curator's
+    while IFS=$'\t' read -r s d n full; do
+        [[ "$s" =~ ^[a-z0-9_-]+$ ]] || continue
+        [ -z "${SYS_TOOL[$s]:-}" ] || continue
+        SYS_TOOL[$s]="${generic[0]}"; SYS_GENERIC[$s]=1; SYS_FOUND[$s]="$d"; SYSTEMS+=("$s")
+    done < <(bash "${generic[0]}" --systems 2>/dev/null)
 }
 
 # sys_folder <system> - the games folder for a system: this tool's setting,
 # else the game tool's own games folder.
 sys_folder() {
     if [ -n "${SYS_DIR[$1]:-}" ]; then printf '%s' "${SYS_DIR[$1]}"
+    elif [ -n "${SYS_FOUND[$1]:-}" ]; then printf '%s' "${SYS_FOUND[$1]}"
     elif [ -n "${SYS_TOOL[$1]:-}" ]; then bash "${SYS_TOOL[$1]}" --games-dir 2>/dev/null | head -n1
     fi
 }
@@ -140,6 +153,7 @@ link_state() {
     if [ -f "$l/.curator-entries" ]; then
         n="$(grep -vc '^#' "$l/.curator-entries")"
         printf '%s game(s), %s mode' "$n" "$(sed -n '1s/.* mode=\([a-z]*\).*/\1/p' "$l/.curator-entries")"
+    elif [ -L "$l" ] && [ -n "${SYS_GENERIC[$1]:-}" ]; then printf 'linked as is'
     elif [ -L "$l" ]; then printf 'old whole-folder link: set up again'
     elif [ -d "$l" ]; then printf 'a folder that is not Curator'"'"'s'
     else printf 'not set up'; fi
@@ -343,7 +357,7 @@ roms_screen() {
                 "prep"    ">> Prepare all games now (merge them ahead of the first start)"
                 "unlink"  "   Remove Curator's entries"
                 "logs"    "   Logs of past runs")
-        choice="$(tui_menu "ROM folders" "ES-DE lists one entry per game, made in its ROM folder $(tui_tilde "$(rom_dir)"); updates and DLC aren't listed on their own. Your games folders aren't changed. Pick a system to choose its games folder." "${items[@]}")" || return
+        choice="$(tui_menu "ROM folders" "ES-DE lists one entry per game, made in its ROM folder $(tui_tilde "$(rom_dir)"); updates and DLC aren't listed on their own. Systems without a Curator tool of their own (found by Other systems) are linked as they are. Your games folders aren't changed. Pick a system to choose its games folder." "${items[@]}")" || return
         roms_args
         common_args
         local -a margs=(-m "$ENTRY_MODE" -c "$(cache_dir)")

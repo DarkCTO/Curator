@@ -24,6 +24,10 @@
 #     dir>/custom_systems/es_systems.xml (other entries there are kept).
 #   base mode: each entry is a link to the game's base file. It starts
 #     instantly, without the update or DLC.
+#   a system no Curator tool handles yet (e.g. nes, found by the Other
+#     systems tool): <rom dir>/<system> becomes a link to its games folder,
+#     which ES-DE lists as it is (an empty folder there is replaced; one
+#     with other files is left alone).
 #
 # Running it again updates the entries: new games are added, entries for
 # games that are gone are removed, and the rest are rewritten. Files in the
@@ -119,6 +123,39 @@ clear_system() {
     fi
 }
 
+# link_system <system> <games folder> <ROM folder's system folder> - for a
+# system no Curator tool handles: ES-DE gets the games folder as it is, as
+# a link (ES-DE lists its files itself).
+link_system() {
+    local sys="$1" src="$2" d="$3" n
+    n="$(find -L "$src" -mindepth 1 -type f ! -name '.*' 2>/dev/null | wc -l)"
+    if [ -L "$d" ]; then
+        if [ "$(readlink -f "$d")" = "$src" ] && legacy_link "$d"; then
+            echo "  link $sys -> $(esde_tilde "$src"): already there ($n file(s))"
+            remove_override "$sys"; return 0
+        fi
+        legacy_link "$d" || { echo "  $(esde_tilde "$d") is a link Curator didn't make: left alone" >&2; return 1; }
+        say "point the link $sys to $(esde_tilde "$src") (was $(esde_tilde "$(readlink "$d")"))"
+        act rm -f "$d"; [ "$DRY" -eq 1 ] || manifest_remove romlink "$d"
+    elif [ -d "$d" ] && [ -f "$d/$MARKER" ]; then
+        say "replace Curator's entries in $(esde_tilde "$d") with a link"
+        clear_system "$d"; [ "$DRY" -eq 1 ] || manifest_remove romsys "$d"
+        [ "$DRY" -eq 1 ] || [ ! -e "$d" ] || { echo "  $(esde_tilde "$d") still holds other files: left alone" >&2; return 1; }
+    elif [ -d "$d" ] && [ -z "$(find "$d" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+        say "replace the empty folder $(esde_tilde "$d") with a link"
+        act rmdir "$d"
+    elif [ -e "$d" ]; then
+        echo "  $(esde_tilde "$d") already has files that aren't Curator's: left alone" >&2
+        echo "  (move them into $(esde_tilde "$src"), or point ES-DE at another ROM folder)" >&2
+        return 1
+    fi
+    say "link $sys -> $(esde_tilde "$src") ($n file(s); no Curator tool for $sys yet, so ES-DE lists the folder as it is)"
+    if [ "$DRY" -eq 0 ]; then
+        ln -s "$src" "$d" && manifest_add romlink "$d" "$src" || return 1
+    fi
+    remove_override "$sys"
+}
+
 [ "$DRY" -eq 1 ] && echo "Dry run: nothing will be changed."
 echo "==> ROM folder: $(esde_tilde "$ROM_DIR")"
 
@@ -159,6 +196,18 @@ for arg in "${ARGS[@]}"; do
     case "$src/" in "$(readlink -f "$ROM_DIR")/$sys/"*)
         echo "  $(esde_tilde "$src") is inside the ROM folder's $sys folder: choose your games folder instead" >&2; rc=1; continue ;;
     esac
+    # the game tool and its scan
+    tool="$TOOL"
+    [ -n "$tool" ] || tool="$(esde_find_tool "$sys")" || tool=""
+    scan="$(mktemp)"
+    if [ -n "$FROM" ]; then cp "$FROM" "$scan"
+    elif [ -n "$tool" ]; then
+        bash "$tool" --scan "$src" > "$scan" || { echo "  The scan failed." >&2; rm -f "$scan"; rc=1; continue; }
+    else
+        rm -f "$scan"
+        link_system "$sys" "$src" "$d" || rc=1
+        continue
+    fi
     mode="$MODE"
     if [ "$mode" = merge ] && ! esde_override "$sys" >/dev/null; then
         echo "  merge mode isn't available for $sys yet: using base mode"; mode=base
@@ -168,17 +217,6 @@ for arg in "${ARGS[@]}"; do
         mode=base
     fi
 
-    # the game tool and its scan
-    tool="$TOOL"
-    [ -n "$tool" ] || tool="$(esde_find_tool "$sys")" || tool=""
-    scan="$(mktemp)"
-    if [ -n "$FROM" ]; then cp "$FROM" "$scan"
-    elif [ -n "$tool" ]; then
-        bash "$tool" --scan "$src" > "$scan" || { echo "  The scan failed." >&2; rm -f "$scan"; rc=1; continue; }
-    else
-        echo "  No Curator tool knows the $sys system (a tui.sh with \"# curator-esde-system: $sys\")." >&2
-        rm -f "$scan"; rc=1; continue
-    fi
     if [ "$mode" = merge ] && [ -z "$tool" ]; then
         echo "  No Curator tool for $sys to merge with: using base mode"; mode=base
     fi

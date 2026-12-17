@@ -187,6 +187,28 @@ check "-u removes Curator's custom system, keeps yours" [ "$(esde_override_state
 "$T/esde-roms.sh" -H "$H" -r "$R" "bad name=$G" > "$W/o" 2>&1
 check "bad system name refused" [ $? -ne 0 ]
 
+# a system no Curator tool handles: its folder is linked as is
+GB="$W/games-gba"; mkdir -p "$GB"; : > "$GB/Some Game (USA).gba"
+mkdir -p "$W/roms5/gba"
+"$T/esde-roms.sh" -n -H "$H" -r "$W/roms5" gba="$GB" > "$W/o" 2>&1
+check "no tool for the system: dry run says it would link" has "$W/o" "would: link gba -> " && [ -d "$W/roms5/gba" ] && [ ! -L "$W/roms5/gba" ]
+"$T/esde-roms.sh" -H "$H" -r "$W/roms5" gba="$GB" > "$W/o" 2>&1
+check "no tool for the system: its folder is linked (empty folder replaced)" [ $? -eq 0 ] && [ "$(readlink "$W/roms5/gba")" = "$GB" ]
+check "the link is recorded for uninstall" grep -qxF "romlink	$W/roms5/gba	$GB" "$(esde_manifest)"
+"$T/esde-roms.sh" -H "$H" -r "$W/roms5" gba="$GB" > "$W/o" 2>&1
+check "second run: the link is already there" has "$W/o" "already there"
+GB2="$W/games-gba2"; mkdir -p "$GB2"
+"$T/esde-roms.sh" -H "$H" -r "$W/roms5" gba="$GB2" > "$W/o" 2>&1
+check "another games folder: the link is moved" [ "$(readlink "$W/roms5/gba")" = "$GB2" ]
+mkdir -p "$W/roms6/gba"; : > "$W/roms6/gba/mine.gba"
+"$T/esde-roms.sh" -H "$H" -r "$W/roms6" gba="$GB" > "$W/o" 2>&1
+check "a folder with someone else's files: not replaced" [ $? -ne 0 ] && [ -f "$W/roms6/gba/mine.gba" ] && [ ! -L "$W/roms6/gba" ]
+mkdir -p "$W/roms7"; ln -s "$GB" "$W/roms7/gba"
+"$T/esde-roms.sh" -H "$H" -r "$W/roms7" gba="$GB2" > "$W/o" 2>&1
+check "a link Curator didn't make: left alone" [ $? -ne 0 ] && [ "$(readlink "$W/roms7/gba")" = "$GB" ]
+"$T/esde-roms.sh" -H "$H" -r "$W/roms5" -u gba > "$W/o" 2>&1
+check "-u removes the link, not the games" [ ! -e "$W/roms5/gba" ] && [ -f "$GB/Some Game (USA).gba" ]
+
 echo "== esde-cache.sh"
 CR="$W/ccache"
 mkentry() {   # mkentry <id> <size> <age in days>
