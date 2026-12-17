@@ -21,7 +21,7 @@ across every tool.
 ## Running Curator
 
 ```
-./curator                  # menu: Games, Frontends, Tools, Setup, About
+./curator                  # menu: Games, Frontends, Converters, Tools, Setup, About
 ./curator nintendo-switch  # jump straight to a tool
 ```
 
@@ -83,6 +83,14 @@ tool that maps to an ES-DE system adds `# curator-esde-system: <system>`
 and answers `tui.sh --games-dir` with its games folder and
 `tui.sh --system-files` with the files emulators need, such as keys (see
 `tools/es-de/README.md`).
+
+**Converters**: turn a game preservation collection into your library: one
+ready-to-run entry per game in your games folder, without changing the
+collection. A converter tool adds `# curator-tool-converter: yes` to its
+`tui.sh` header. Planned first: eXoWin3x (Windows 3.x games), converted to
+one zip per game with its `dosbox.conf` inside, which DOSBox Pure runs
+directly and ES-DE lists in its `windows3x` system. It's listed in the menu
+as planned until it's built.
 
 ## Tools
 

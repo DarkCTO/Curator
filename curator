@@ -14,6 +14,9 @@
 # (its tui.sh must handle --scan and --game, see the README's "Games").
 # An emulator front end tool (ES-DE...) is listed under Frontends:
 #   # curator-tool-frontend: yes
+# A tool that converts a game preservation collection (eXoWin3x...) into
+# Curator's layout is listed under Converters:
+#   # curator-tool-converter: yes
 set -uo pipefail
 
 CURATOR_ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
@@ -212,6 +215,43 @@ frontends_menu() {
     done
 }
 
+# Converters that are planned but not built yet: "<id>\t<name - description>";
+# planned_details <id> says what's planned.
+PLANNED_CONVERTERS=($'exowin3x\teXoWin3x - Windows 3.x games (planned)')
+planned_details() {
+    case "$1" in
+        exowin3x) cat <<'EOT'
+eXoWin3x (from the eXo project) preserves Windows 3.x games, each set up to run in DOSBox with a shared Windows 3.1 install.
+
+Planned: read the collection without changing it, and write one ready-to-run zip per game (the game, what it needs from Windows 3.1, and its dosbox.conf inside) into your Windows 3.x games folder. DOSBox Pure runs such a zip directly, and ES-DE lists it as one entry in its windows3x system, ready for the ES-DE tool (entries, emulator, scraping).
+
+Waiting for: the eXoWin3x files (the collection's shared parts and a few sample games), to work out how its games are put together.
+EOT
+        ;;
+    esac
+}
+
+converters_menu() {
+    local -a items=()
+    local dir name desc choice p id label
+    while IFS=$'\t' read -r dir name desc; do
+        grep -q '^# curator-tool-converter: *yes' "$CURATOR_ROOT/tools/$dir/tui.sh" && items+=("$dir" "$name - $desc")
+    done < <(discover_tools)
+    for p in "${PLANNED_CONVERTERS[@]}"; do
+        IFS=$'\t' read -r id label <<< "$p"
+        [ -d "$CURATOR_ROOT/tools/$id" ] || items+=("$id" "$label")
+    done
+    while true; do
+        TUI_BACKTITLE="Curator > Converters"
+        choice="$(tui_menu "Converters" "Turn game preservation collections into your library: one ready-to-run entry per game, in your games folder, without changing the collection." "${items[@]}")" || return
+        if [ -f "$CURATOR_ROOT/tools/$choice/tui.sh" ]; then run_tool "$choice"; continue; fi
+        for p in "${PLANNED_CONVERTERS[@]}"; do
+            IFS=$'\t' read -r id label <<< "$p"
+            [ "$id" = "$choice" ] && tui_msg "${label% (planned)}" "$(planned_details "$id")"
+        done
+    done
+}
+
 tools_menu() {
     local -a items=()
     local dir name desc choice
@@ -246,12 +286,14 @@ main_menu() {
         choice="$(TUI_CANCEL_LABEL="Quit" tui_menu "Curator" "What would you like to do?" \
             "Games" "Your game library, grouped by title, from every tool" \
             "Frontends" "Set up emulator front ends (ES-DE) from your library" \
+            "Converters" "Turn preservation collections (eXoWin3x...) into your library" \
             "Tools" "Utilities for specific kinds of media" \
             "Setup" "Your media folders: games, movies, TV shows, music, books, photos" \
             "About" "About Curator and how to use this menu")" || break
         case "$choice" in
             Games) games_menu ;;
             Frontends) frontends_menu ;;
+            Converters) converters_menu ;;
             Tools) tools_menu ;;
             Setup) setup_menu ;;
             About) about ;;
