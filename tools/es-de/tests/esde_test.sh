@@ -8,7 +8,10 @@ set -uo pipefail
 T="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 W="$(mktemp -d)"
 trap 'rm -rf "$W"' EXIT
-export XDG_CONFIG_HOME="$W/cfg"     # the install manifest goes here, not in ~/.config
+# a home of its own: nothing here may touch your real ~/.config, ~/.cache
+# (merged games, ScreenScraper's answers) or ~/.local/share
+export HOME="$W/home" XDG_CONFIG_HOME="$W/cfg" XDG_CACHE_HOME="$W/cache" XDG_DATA_HOME="$W/data"
+mkdir -p "$HOME"
 export ESDE_APPDATA_DIR="$W/no-esde"
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS + 1)); echo "  ok   $1"; }
@@ -776,7 +779,7 @@ fi
 echo "== esde-scrape.sh"
 if command -v jq >/dev/null && command -v python3 >/dev/null; then
 (
-    export XDG_CONFIG_HOME="$W/sc/cfg" XDG_CACHE_HOME="$W/sc/cache" ESDE_APPDATA_DIR="$W/sc/ES-DE" ESDE_RESOURCES_DIR="$W/sres"
+    export XDG_CONFIG_HOME="$W/sc/cfg" XDG_CACHE_HOME="$W/sc/cache" XDG_DATA_HOME="$W/sc/data" ESDE_APPDATA_DIR="$W/sc/ES-DE" ESDE_RESOURCES_DIR="$W/sres"
     FX="$W/sc/fx"; R="$W/sc/roms"; H="$W/sc/ES-DE"
     mkdir -p "$FX/media" "$R/switch" "$R/plain" "$XDG_CONFIG_HOME/curator" "$W/sres"
     cat > "$W/sres/es_systems.xml" <<EOF
@@ -856,7 +859,7 @@ EOF
     sc --media covers,screenshots,titlescreens switch > "$W/o" 2>&1
     check "a game it can't match: reported, exit status not 0" [ $? -ne 0 ] && has "$W/o" "not matched: Beta [0100000000BB0000].sh"
     GL="$H/gamelists/switch/gamelist.xml"
-    check "exact name on the right system picked (not the update, not another system)" has "$XDG_CACHE_HOME/curator/es-de-scrape/switch/0100000000aa0000.json" '"id":"9"'
+    check "exact name on the right system picked (not the update, not another system)" has "$XDG_DATA_HOME/curator/es-de-scrape/switch/0100000000aa0000.json" '"id":"9"'
     check "gamelist: description, escaped, lines kept" has "$GL" "<desc>Line one &amp; &quot;two&quot;" && has "$GL" "Line &lt;three&gt;</desc>"
     check "gamelist: rating out of 1" has "$GL" "<rating>0.85</rating>"
     check "gamelist: release date of the preferred region" has "$GL" "<releasedate>20200102T000000</releasedate>"
@@ -885,24 +888,34 @@ EOF
     sc --media none plain > "$W/o" 2>&1
     check "plain file: identified by CRC, MD5, SHA-1 and size" grep -q "jeuInfos.php?.*systemeid=4&romtype=rom&romnom=Some%20Game%20%28USA%29%20%5B%21%5D.fk&romtaille=8&crc=$(printf '%08x' "$(printf 'some rom' | cksum -a crc32b | cut -d' ' -f1)")&md5=$(md5 'some rom')&sha1=$(printf 'some rom' | sha1sum | cut -d' ' -f1)" "$W/sc/requests.log"
     rm "$FX/jeuInfos.php"
-    rm -rf "$XDG_CACHE_HOME/curator/es-de-scrape/plain"
+    rm -rf "$XDG_DATA_HOME/curator/es-de-scrape/plain"
     sc --media none plain > "$W/o" 2>&1
     check "plain file not known by its hashes: searched by its cleaned-up name" grep -q 'jeuRecherche.php?.*systemeid=4&recherche=Some%20Game$' "$W/sc/requests.log"
+    check "a ROM is read once: its checksums are kept" not has "$W/o" "reading the file"
+    mkdir -p "$R/plain/moved"; mv "$R/plain/Some Game (USA) [!].fk" "$R/plain/moved/"
+    rm -rf "$XDG_DATA_HOME/curator/es-de-scrape/plain"
+    sc --media none plain > "$W/o" 2>&1
+    check "... and known again after a move (same name, size and time)" not has "$W/o" "reading the file"
+    mv "$XDG_DATA_HOME/curator/es-de-scrape" "$XDG_CACHE_HOME/curator/es-de-scrape"
+    sc --media none plain > "$W/o" 2>&1
+    check "what earlier versions kept in the cache moves to the data folder" [ -f "$XDG_DATA_HOME/curator/es-de-scrape/hashes.tsv" ] && [ ! -e "$XDG_CACHE_HOME/curator/es-de-scrape" ] && not has "$W/o" "reading the file"
     mkdir -p "$R/odd"; sc odd > "$W/o" 2>&1
     check "a platform ScreenScraper doesn't have: reported" has "$W/o" 'no system for ES-DE'"'"'s platform "nosuchplatform"'
     printf '{"response": {"jeux": [], "ssuser": {"requeststoday": "100", "maxrequestsperday": "100"}}}' > "$FX/jeuRecherche.php"
-    rm -rf "$XDG_CACHE_HOME/curator/es-de-scrape/switch"
+    rm -rf "$XDG_DATA_HOME/curator/es-de-scrape/switch"
     sc --media none switch > "$W/o" 2>&1
     n="$(grep -c jeuRecherche "$W/sc/requests.log")"
     check "daily limit reached: stops instead of asking more" has "$W/o" "daily limit of 100 requests is used up"
     echo 429 > "$FX/jeuRecherche.php.code"; echo 426 > "$FX/jeuRecherche.php.code"
-    rm -rf "$XDG_CACHE_HOME/curator/es-de-scrape/switch"
+    rm -rf "$XDG_DATA_HOME/curator/es-de-scrape/switch"
     sc --media none switch > "$W/o" 2>&1
     check "blacklisted scraper version: stops with a clear reason" has "$W/o" "blocked this version"
     rm "$FX/jeuRecherche.php.code"
     "$T/esde-uninstall.sh" -f > "$W/o" 2>&1
     check "uninstall: scraped media deleted" [ ! -e "$MD/covers/Alpha [0100000000AA0000].png" ] && [ ! -e "$MD/screenshots/Alpha [0100000000AA0000].jpg" ]
-    check "uninstall: ScreenScraper cache deleted" [ ! -e "$XDG_CACHE_HOME/curator/es-de-scrape" ]
+    check "uninstall: the games ScreenScraper identified are kept" [ -f "$XDG_DATA_HOME/curator/es-de-scrape/hashes.tsv" ] && has "$W/o" "the games ScreenScraper identified"
+    "$T/esde-uninstall.sh" -f --purge > "$W/o" 2>&1
+    check "uninstall --purge: ... deleted too" [ ! -e "$XDG_DATA_HOME/curator/es-de-scrape" ]
     check "uninstall: the login is kept (removed in the Scrape screen)" [ -f "$CONF" ]
     kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
     echo "$PASS $FAIL" > "$W/counts"

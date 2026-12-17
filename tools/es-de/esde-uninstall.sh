@@ -22,7 +22,8 @@
 #     (e.g. Switch keys) too, unless changed since; Flatpaks it installed for
 #     your user are uninstalled (their settings in ~/.var/app stay);
 #   - media Curator scraped from ScreenScraper (esde-scrape.sh) are deleted,
-#     unless changed since, with its ScreenScraper cache. Scraped gamelist
+#     unless changed since. The list of games ScreenScraper identified is
+#     kept (unless --purge), so scraping again needn't redo them. Scraped gamelist
 #     fields stay (gamelists are ES-DE's data), and so does your login
 #     (remove it in the Scrape screen).
 # Something that changed since (a link repointed, a file replaced) is left
@@ -34,7 +35,8 @@
 #
 #   -n          dry run: say what would happen, change nothing
 #   -H <dir>    ES-DE data folder (default ~/ES-DE or $ESDE_APPDATA_DIR)
-#   --purge     also delete ES-DE's data folder
+#   --purge     also delete ES-DE's data folder, and the list of games
+#               ScreenScraper identified
 #   --backup f  with --purge: archive the data folder to f first
 #   -f          run even though ES-DE seems to be running
 set -uo pipefail
@@ -225,9 +227,15 @@ while IFS= read -r idx; do
     fi
     forget scraped "$idx"
 done < <(rows scraped)
-for d in "${XDG_CACHE_HOME:-$HOME/.cache}/curator/es-de-scrape"; do
-    if [ -d "$d" ]; then say "delete $(esde_tilde "$d") (what ScreenScraper said about your games)"; act rm -rf -- "$d"; fi
-done
+# the games ScreenScraper identified (and each ROM's checksums): kept, so
+# scraping again needn't read every file and ask again; --purge deletes it
+d="${XDG_DATA_HOME:-$HOME/.local/share}/curator/es-de-scrape"
+if [ -d "$d" ]; then
+    if [ "$PURGE" -eq 1 ]; then say "delete $(esde_tilde "$d") (the games ScreenScraper identified)"; act rm -rf -- "$d"
+    else keep "$(esde_tilde "$d") (the games ScreenScraper identified and your ROMs' checksums, so a later scrape needn't redo them; --purge deletes it)"; fi
+fi
+d="${XDG_CACHE_HOME:-$HOME/.cache}/curator/es-de-scrape"   # where earlier versions kept it
+if [ -d "$d" ]; then say "delete $(esde_tilde "$d") (old location of ScreenScraper's answers)"; act rm -rf -- "$d"; fi
 
 echo "==> Emulators"
 while IFS=$'\t' read -r f name tag _; do

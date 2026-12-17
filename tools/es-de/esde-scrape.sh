@@ -17,9 +17,12 @@
 # Games it can't match are listed; --id <entry>=<ScreenScraper game id>
 # picks the game yourself.
 #
-# What's found is cached (~/.cache/curator/es-de-scrape/), so running it
-# again (for new games, or more media types) asks ScreenScraper only about
-# games it hasn't matched yet. Media already there are kept, and every
+# What's found is kept (~/.local/share/curator/es-de-scrape/): each ROM's
+# checksums, read once (a file is known again by its path, size and time,
+# or after a move by its name, size and time), and the game ScreenScraper
+# matched it to. So running it again (for new games, or more media types)
+# reads no file twice and asks ScreenScraper only about games it hasn't
+# matched yet; --refresh asks again. Media already there are kept, and every
 # download is checked against ScreenScraper's MD5. Fields already set in the
 # gamelist (by you or an earlier scrape) are kept unless --overwrite; game
 # names are kept unless --names.
@@ -64,7 +67,9 @@ source "$ESDE_TOOL_DIR/lib/esde.sh"
 SS_API="${SS_API:-https://api.screenscraper.fr/api2}"
 SS_CONF="${XDG_CONFIG_HOME:-$HOME/.config}/curator/screenscraper.conf"
 SS_SOFTNAME="Curator"
-SCRAPE_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/curator/es-de-scrape"
+SCRAPE_CACHE="${XDG_DATA_HOME:-$HOME/.local/share}/curator/es-de-scrape"
+# (kept in the cache folder by earlier versions, where clearing caches lost it)
+OLD_SCRAPE_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/curator/es-de-scrape"
 SCRAPED_INDEX="${XDG_CONFIG_HOME:-$HOME/.config}/curator/es-de-scraped.tsv"
 SYSMAP="$ESDE_TOOL_DIR/screenscraper-systems.tsv"
 DEFAULT_MEDIA="covers,backcovers,3dboxes,physicalmedia,marquees,screenshots,titlescreens,fanart,miximages"
@@ -261,6 +266,15 @@ file_hashes() {
     mkdir -p "$SCRAPE_CACHE"
     line="$(awk -F'\t' -v k="$key" '($1 "\t" $2 "\t" $3) == k { l = $0 } END { print l }' "$SCRAPE_CACHE/hashes.tsv" 2>/dev/null)"
     if [ -z "$line" ]; then
+        # moved or renamed folder: the same file name, size and time
+        local tail="/${f##*/}"$'\t'"$(stat -c '%s'$'\t''%Y' "$f")"
+        line="$(awk -F'\t' -v t="$tail" '{ n = split($1, p, "/"); if (("/" p[n] "\t" $2 "\t" $3) == t) l = $0 } END { print l }' "$SCRAPE_CACHE/hashes.tsv" 2>/dev/null)"
+        if [ -n "$line" ]; then
+            line="$key"$'\t'"$(cut -f4- <<< "$line")"
+            printf '%s\n' "$line" >> "$SCRAPE_CACHE/hashes.tsv"
+        fi
+    fi
+    if [ -z "$line" ]; then
         echo "    (reading the file to identify it: $(numfmt --to=iec --suffix=B "$(stat -c %s "$f")"))"
         local crc
         crc="$(tee >(md5sum | cut -d' ' -f1 > "$TMPD/md5") >(sha1sum | cut -d' ' -f1 > "$TMPD/sha1") < "$f" | cksum -a crc32b | cut -d' ' -f1)"
@@ -435,7 +449,8 @@ scrape_system() {
             [ -z "$STOP" ] || { missing+=("$e"); continue; }
             echo "  $e"
             if find_game "$sid" "$e" "$name" "$file" && [ -s "$TMPD/game" ]; then
-                strip_creds < "$TMPD/game" > "$cache"
+                mkdir -p "$SCRAPE_CACHE/$SYS" && strip_creds < "$TMPD/game" > "$cache" && [ -s "$cache" ] \
+                    || { echo "    couldn't save what ScreenScraper said to $(esde_tilde "$cache")" >&2; rc=1; continue; }
                 echo "    found: $(jq -r '.noms[0].text // "?"' "$cache") (ScreenScraper game $(jq -r '.id' "$cache"))"
                 found=$((found + 1))
             else
@@ -463,6 +478,17 @@ scrape_system() {
 if [ "${ARGS[0]}" = account ]; then cmd_account; exit; fi
 [ "$DRY" -eq 1 ] || load_login || exit 1
 [ "$DRY" -eq 1 ] || [ "$FORCE" -eq 1 ] || ! esde_running || { echo "ES-DE is running: quit it first (it rewrites gamelists when it exits), or pass -f." >&2; exit 1; }
+# what earlier versions kept in the cache folder moves to the data folder
+if [ -d "$OLD_SCRAPE_CACHE" ] && [ "$OLD_SCRAPE_CACHE" != "$SCRAPE_CACHE" ]; then
+    if [ "$DRY" -eq 1 ]; then
+        [ -d "$SCRAPE_CACHE" ] || SCRAPE_CACHE="$OLD_SCRAPE_CACHE"
+    elif [ ! -e "$SCRAPE_CACHE" ]; then
+        mkdir -p "$(dirname "$SCRAPE_CACHE")" && mv "$OLD_SCRAPE_CACHE" "$SCRAPE_CACHE"
+    else
+        [ -f "$OLD_SCRAPE_CACHE/hashes.tsv" ] && cat "$OLD_SCRAPE_CACHE/hashes.tsv" >> "$SCRAPE_CACHE/hashes.tsv"
+        cp -rn "$OLD_SCRAPE_CACHE/." "$SCRAPE_CACHE/" && rm -rf "$OLD_SCRAPE_CACHE"
+    fi
+fi
 for m in ${MEDIA//,/ }; do [ "$m" = none ] || media_types "$m" > /dev/null || { echo "Unknown media type: $m" >&2; exit 1; }; done
 esde_resources > /dev/null || exit 1
 for SYS in "${ARGS[@]}"; do
