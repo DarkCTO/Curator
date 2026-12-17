@@ -39,6 +39,47 @@ first, then by its data without the header:
 | no header | the game data is right, with no header (most emulators need one) |
 | unknown | not in the list: a hack, translation, homebrew, bad dump, or newer than the list |
 
+## Zips and game folders
+
+**Compress** (`nes-compress.sh`) makes each ROM's zip the one a clean
+No-Intro set has. That's a **TorrentZip** holding just the ROM, under
+No-Intro's file name for a verified dump. TorrentZip always makes the same
+zip of the same ROM, byte for byte, so the zip itself matches everyone
+else's. A loose ROM is zipped. A zip that isn't like that is made again:
+one that isn't a TorrentZip, that holds other files (such as a download
+site's note), or whose ROM is named differently. What it leaves out is
+listed. Each new zip is read back and its CRC32 checked before the old file
+is removed, and nothing is overwritten. `--level <1-9>` makes a plain zip
+at that level instead, which won't match No-Intro sets. **Decompress**
+(`nes-decompress.sh`) turns zips holding one ROM back into loose ROMs,
+checked the same way.
+
+The zips are written by `lib/romzip.pl`, which uses only Perl and its
+standard modules. Perl's `Compress::Raw::Zlib` carries the classic zlib
+that TorrentZip's output is defined by. A system zlib may be zlib-ng
+(CachyOS ships it), which compresses differently, so tools built on it
+can't make matching TorrentZips.
+
+**Group** (`nes-group.sh`) puts the regional versions and revisions of a
+game into one folder. No-Intro's Parent/Clone list says which dumps are
+the same game: "Takahashi Meijin no Bouken-jima (Japan)" and "Adventure Island (USA)" are the same game, so both go into `nes/Adventure Island/`. The folder is named after the game's USA release,
+else World, else Europe, else the parent. By default only games you have
+two or more files of are grouped (`--all`: every known game), and only
+files directly in the folder are moved. **Ungroup** (`nes-ungroup.sh`)
+moves the files of such game folders back up and removes the empty
+folders. It leaves other folders alone.
+
+The Parent/Clone list is No-Intro's own (DAT-o-MATIC's "Parent/Clone XML").
+libretro's copy of the No-Intro lists leaves the parent/clone links out, so
+it comes from a public mirror that rebuilds DAT-o-MATIC's daily pack on
+GitHub ([dantob/auto-datfile-generator](https://github.com/dantob/auto-datfile-generator)).
+The pack holds every system (about 100 MB), so only the NES DAT is read out
+of it, with HTTP range requests (about 3 MB), and only when the mirror's
+list shows a newer version. The list is checked to be the NES one and to
+agree with the No-Intro list in use, since the mirror is a third party.
+`nes-dat.sh pc` gets it, and Group and Ungroup fetch it by themselves
+first (at most every 10 minutes). It's kept next to the No-Intro list.
+
 ## Scripts
 
 | Script | What it does |
@@ -46,8 +87,12 @@ first, then by its data without the header:
 | `nes-scan.sh` | Lists your games: `nes-scan.sh ~/ROMS`. Copies of the same game data are one game whatever their names (the id is `nes-` + the CRC32 of the data without the header), named from No-Intro, best copy first. `--tsv` gives one line per ROM; `--curator` Curator's scan format. |
 | `nes-check.sh` | Everything about a ROM: archive, format (iNES, NES 2.0, UNIF, FDS), mapper and submapper (with the board family for common ones), PRG/CHR sizes, mirroring, battery, TV system, trainer, header junk (e.g. "DiskDude!"), size vs header, CRC32/MD5/SHA-1 with and without the header, and the No-Intro game, region and file name. |
 | `nes-rename.sh` | Renames files to their No-Intro names (`-n` for a dry run). An archive keeps its extension (`Game (USA).zip`); the ROM inside isn't renamed, since rewriting the archive would change its checksums (e.g. TorrentZip). Unknown dumps, archives holding several ROMs, and names already taken are skipped; a verified copy gets the name before other copies; nothing is overwritten. |
-| `nes-dat.sh` | The No-Intro list: `update` (only downloads a changed list; `--auto` is what the other scripts run first), `status`, `import <file>`. |
-| `tui.sh` | The menu: Setup (games folder, No-Intro list, logs), Browse (games by title; check and rename each), Verify (report for the whole folder), Rename (preview, then rename). Logs are saved in `tools/nintendo-nes/logs/`. |
+| `nes-compress.sh` | Zips ROMs as clean No-Intro sets have them: TorrentZip, just the ROM, No-Intro's name; rezips other zips (`-n` dry run, `--level <n>`). |
+| `nes-decompress.sh` | Unzips zips holding one ROM (`-n` dry run). |
+| `nes-group.sh` | Puts the versions of each game (No-Intro's Parent/Clone list) into one folder (`-n`, `--all`). |
+| `nes-ungroup.sh` | Moves them back out (`-n`). |
+| `nes-dat.sh` | The No-Intro list: `update` (only downloads a changed list; `--auto` is what the other scripts run first), `status`, `import <file>`, `pc` (the Parent/Clone list). |
+| `tui.sh` | The menu: Setup (games folder, No-Intro list, logs), Browse (games by title; check and rename each), Verify (report for the whole folder), Rename (preview, then rename), Compress, Decompress, Group, Ungroup (each previewed first). Logs are saved in `tools/nintendo-nes/logs/`. |
 
 ## In Curator and ES-DE
 
@@ -59,6 +104,8 @@ Without this tool, the Other systems tool would link the whole folder
 instead.
 
 ## Tests
+
+`bash tests/romset_test.sh` (the same file in both tools) covers compress, decompress, group and ungroup. It uses synthetic ROMs, a synthetic No-Intro list and a synthetic Parent/Clone pack served from `file://`, so there's no game data. It checks the TorrentZip format with Python's zipfile (the sorting, the comment's CRC32, the fixed date and flags), that the same ROM gives the same zip, rezipping a site's zip, the round trip, refused overwrites, a Parent/Clone list that disagrees, and folders that aren't game folders.
 
 `bash tests/nes_test.sh`: synthetic ROMs (random bytes behind hand-made
 iNES and NES 2.0 headers) and a synthetic No-Intro list, so no game data:

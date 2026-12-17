@@ -4,7 +4,8 @@
 set -uo pipefail
 T="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
-export NES_DATA_DIR="$W/data" XDG_CONFIG_HOME="$W/cfg"
+export HOME="$W/home" NES_DATA_DIR="$W/data" XDG_CONFIG_HOME="$W/cfg" XDG_DATA_HOME="$W/xdg" XDG_CACHE_HOME="$W/cache"
+mkdir -p "$HOME"
 unset CURATOR_ROOT CURATOR_GAMES_DIR
 export NES_DAT_AUTO=0 NES_DAT_URL="file:///nonexistent"   # (turned on below, with a local list)
 PASS=0; FAIL=0

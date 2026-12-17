@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# tests/romset_test.sh - compress/decompress and group/ungroup (lib/romset.sh,
+# lib/romzip.pl) on synthetic ROMs, a synthetic No-Intro list and a
+# synthetic Parent/Clone pack served from file:// - no game data. Kept
+# identical in nintendo-nes and nintendo-snes: it works out which tool it's
+# in. Everything happens in a temp folder; HOME and XDG_* point there too.
+set -uo pipefail
+T="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
+export HOME="$W/home" XDG_CONFIG_HOME="$W/cfg" XDG_CACHE_HOME="$W/cache" XDG_DATA_HOME="$W/xdg"
+mkdir -p "$HOME"
+unset CURATOR_ROOT CURATOR_GAMES_DIR
+if [ -f "$T/lib/nes.sh" ]; then P=nes; EXT=nes; export NES_DATA_DIR="$W/data" NES_DAT_AUTO=0 NES_DAT_URL=file:///nonexistent
+else P=snes; EXT=sfc; export SNES_DATA_DIR="$W/data" SNES_DAT_AUTO=0 SNES_DAT_URL=file:///nonexistent; fi
+PASS=0; FAIL=0
+ok()  { PASS=$((PASS + 1)); echo "  ok   $1"; }
+bad() { FAIL=$((FAIL + 1)); echo "  FAIL $1"; }
+check() { local d="$1"; shift; if "$@"; then ok "$d"; else bad "$d"; fi; }
+has() { grep -qF -- "$2" "$1"; }
+command -v python3 > /dev/null || { echo "SKIP: python3 is needed to build the test zips"; exit 0; }
+perl -MCompress::Raw::Zlib -e 1 2>/dev/null || { echo "SKIP: perl's Compress::Raw::Zlib is needed"; exit 0; }
+source "$T/lib/$P.sh"
+source "$T/lib/romset.sh"
+ZIPINFO() { perl "$T/lib/romzip.pl" info "$1"; }
+crc() { cksum -a crc32b "$1" | awk '{ printf "%08X", $1 }'; }
+sha() { sha1sum < "$1" | cut -d' ' -f1; }
+md5() { md5sum < "$1" | cut -d' ' -f1; }
+not() { ! "$@"; }
+
+# ROMs: random bytes, behind an iNES header for the NES
+mkrom() {   # mkrom <file> <KiB>
+    if [ "$P" = nes ]; then { printf 'NES\x1a\x02\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'; head -c $(( $2 * 1024 )) /dev/urandom; } > "$1"
+    else head -c $(( $2 * 1024 )) /dev/urandom > "$1"; fi
+}
+S="$W/src"; mkdir -p "$S"
+mkrom "$S/Hero (USA).$EXT" 64
+mkrom "$S/Hero no Bouken (Japan).$EXT" 64
+mkrom "$S/Hero (Europe).$EXT" 64
+mkrom "$S/Solo (USA).$EXT" 64
+mkrom "$S/Homebrew.$EXT" 32
+for i in $(seq 1 110); do head -c 64 /dev/urandom > "$S/filler$i"; done
+
+# the No-Intro list: the games, and fillers (a list needs over 100 ROMs)
+{
+    printf 'clrmamepro (\n\tname "Test"\n\tversion "2099.01.01"\n)\n\n'
+    for g in "Hero (USA)" "Hero no Bouken (Japan)" "Hero (Europe)" "Solo (USA)"; do
+        f="$S/$g.$EXT"
+        printf 'game (\n\tname "%s"\n\tregion "x"\n\trom ( name "%s.%s" size %s crc %s md5 %s sha1 %s )\n)\n' "$g" "$g" "$EXT" "$(stat -c %s "$f")" "$(crc "$f")" "$(md5 "$f")" "$(sha "$f")"
+    done
+    for i in $(seq 1 110); do f="$S/filler$i"
+        printf 'game (\n\tname "Filler %s (USA)"\n\tregion "USA"\n\trom ( name "Filler %s (USA).%s" size 64 crc %s md5 %s sha1 %s )\n)\n' "$i" "$i" "$EXT" "$(crc "$f")" "$(md5 "$f")" "$(sha "$f")"; done
+} > "$W/test.dat"
+bash "$T/$P-dat.sh" import "$W/test.dat" > /dev/null || { echo "couldn't install the test list"; exit 1; }
+
+# the Parent/Clone pack: Hero (Europe) is the parent, USA and Japan clones
+pcdat() {   # pcdat <out> [<bad>] - the P/C XML; "bad": checksums No-Intro's list doesn't have
+    {
+        printf '<?xml version="1.0"?>\n<datafile>\n\t<header>\n\t\t<name>%s</name>\n\t\t<version>20990101-000000</version>\n\t</header>\n' "$(sed 's/&/\&amp;/g' <<< "$RS_PC_NAME")"
+        g() { printf '\t<game name="%s"%s>\n\t\t<rom name="%s.%s" sha1="%s"/>\n\t</game>\n' "$1" "${2:+ cloneof=\"$2\"}" "$1" "$EXT" "${3:-$(sha "$S/$1.$EXT")}"; }
+        g "Hero (Europe)"; g "Hero (USA)" "Hero (Europe)"; g "Hero no Bouken (Japan)" "Hero (Europe)"; g "Solo (USA)"
+        for i in $(seq 1 110); do printf '\t<game name="Filler %s (USA)">\n\t\t<rom name="x" sha1="%s"/>\n\t</game>\n' "$i" \
+            "$([ -n "${2:-}" ] && printf '%040d' "$i" || sha "$S/filler$i")"; done
+        printf '</datafile>\n'
+    } > "$1"
+}
+mkpack() {   # mkpack [<bad>] - the mirror: its list, and its pack holding the DAT
+    mkdir -p "$W/mirror"; pcdat "$W/pc.dat" "${1:-}"
+    python3 -I - "$W/pc.dat" "$W/mirror/pack zip.zip" "$RS_PC_NAME" <<'EOF'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[2], "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("Other - System (Parent-Clone) (20990101-000000).dat", "x" * 5000)
+    z.write(sys.argv[1], sys.argv[3] + " (20990101-000000).dat")
+    z.writestr("Zzz - Last (Parent-Clone) (20990101-000000).dat", "y" * 70000)
+EOF
+    printf '<clrmamepro><datfile><version>20990101-000000</version><name>%s</name><url>x</url></datfile><datfile><version>1</version><name>Other</name></datfile></clrmamepro>' \
+        "$RS_PC_NAME" > "$W/mirror/list.xml"
+}
+mkpack
+export CURATOR_PC_LIST_URL="file://$W/mirror/list.xml" CURATOR_PC_ZIP_URL="file://${W// /%20}/mirror/pack%20zip.zip"
+
+echo "== romzip.pl: TorrentZip"
+cp "$S/Hero (USA).$EXT" "$W/a.$EXT"; cp "$S/Solo (USA).$EXT" "$W/B.$EXT"
+perl "$T/lib/romzip.pl" torrentzip "$W/t1.zip" "$W/B.$EXT" "$W/a.$EXT"
+perl "$T/lib/romzip.pl" torrentzip "$W/t2.zip" "$W/a.$EXT" "$W/B.$EXT"
+check "the same files make the same zip, in any order" cmp -s "$W/t1.zip" "$W/t2.zip"
+check "info: torrentzip" [ "$(ZIPINFO "$W/t1.zip")" = torrentzip ]
+python3 -I - "$W/t1.zip" > "$W/py" <<'EOF'
+import sys, zipfile, zlib, struct
+d = open(sys.argv[1], "rb").read()
+e = d.rindex(b"PK\x05\x06"); n, size, off, cl = struct.unpack("<HIIH", d[e+10:e+22])
+z = zipfile.ZipFile(sys.argv[1]); i = z.infolist()
+print("names", [x.filename for x in i])
+print("comment ok", d[e+22:].decode() == "TORRENTZIPPED-%08X" % (zlib.crc32(d[off:off+size]) & 0xffffffff))
+print("dates", set(x.date_time for x in i))
+print("flags", set((x.flag_bits, x.compress_type, x.create_system, x.extra) for x in i))
+print("test", z.testzip())
+EOF
+check "sorted case-insensitively" has "$W/py" "names ['a.$EXT', 'B.$EXT']"
+check "comment: TORRENTZIPPED- and the central directory's CRC32" has "$W/py" "comment ok True"
+check "fixed date 1996-12-24 23:32" has "$W/py" "dates {(1996, 12, 24, 23, 32, 0)}"
+check "deflate maximum, MS-DOS, no extra fields" has "$W/py" "flags {(2, 8, 0, b'')}"
+check "the zip reads back" has "$W/py" "test None"
+perl "$T/lib/romzip.pl" zip 6 "$W/z6.zip" "$W/a.$EXT"
+check "info: a plain zip's level" [ "$(ZIPINFO "$W/z6.zip")" = "zip 6" ]
+
+echo "== the Parent/Clone list"
+bash "$T/$P-dat.sh" pc > "$W/pc1" 2>&1
+check "read out of the mirror's pack" has "$W/pc1" "Parent/Clone list: 20990101-000000 (114 games"
+check "regions linked; titled by the USA name" [ "$(awk -F'\t' -v g="Hero no Bouken (Japan)" '$1 == g { print $2 }' "$RS_PC_TSV")" = Hero ]
+check "a game on its own is its own title" [ "$(awk -F'\t' '$1 == "Solo (USA)" { print $2 }' "$RS_PC_TSV")" = Solo ]
+bash "$T/$P-dat.sh" pc > "$W/pc2" 2>&1
+check "second time: up to date" has "$W/pc2" "up to date (20990101-000000)"
+bash "$T/$P-dat.sh" status > "$W/st" 2>&1
+check "status shows it" has "$W/st" "Parent/Clone list: 20990101-000000"
+cp "$RS_PC_TSV" "$W/good.tsv"; rm -f "$RS_PC_VERSION"; mkpack bad
+bash "$T/$P-dat.sh" pc > "$W/pc3" 2>&1
+check "a list that disagrees with No-Intro's is refused" has "$W/pc3" "doesn't agree with the No-Intro list"
+check "... and the good one is kept" cmp -s "$RS_PC_TSV" "$W/good.tsv"
+mkpack; echo 20990101-000000 > "$RS_PC_VERSION"
+
+echo "== compress"
+G="$W/games/$P"; mkdir -p "$G"
+cp "$S/Hero no Bouken (Japan).$EXT" "$G/jp.$EXT"                    # loose, verified, wrong name
+cp "$S/Solo (USA).$EXT" "$G/Solo (USA).$EXT"                        # loose
+cp "$S/Homebrew.$EXT" "$G/Homebrew.$EXT"                            # loose, unknown
+python3 -I - "$S/Hero (USA).$EXT" "$G/Hero (USA).zip" <<'EOF'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[2], "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+    z.write(sys.argv[1], sys.argv[1].rsplit("/", 1)[1]); z.writestr("Site's note.txt", "downloaded from somewhere")
+EOF
+bash "$T/$P-compress.sh" -n "$G" > "$W/c0" 2>&1
+check "dry run: a site's zip is to be made again" has "$W/c0" "would rezip: Hero (USA).zip (not a TorrentZip; holds Site's note.txt)"
+check "dry run: a loose ROM is zipped under its No-Intro name" has "$W/c0" "would zip: jp.$EXT -> Hero no Bouken (Japan).zip (TorrentZip)"
+check "dry run changes nothing" [ -f "$G/jp.$EXT" ] && [ ! -e "$G/Hero no Bouken (Japan).zip" ]
+bash "$T/$P-compress.sh" "$G" > "$W/c1" 2>&1
+check "compress: 4 zipped" has "$W/c1" "Zipped 4; 0 already"
+check "no loose ROMs left" [ -z "$(find "$G" -name "*.$EXT")" ]
+allz=1; for z in "$G"/*.zip; do [ "$(ZIPINFO "$z")" = torrentzip ] || allz=0; done
+check "every zip is a TorrentZip" [ "$allz" = 1 ]
+check "the ROM inside is named as No-Intro names it" [ "$(unzip -Z1 "$G/Hero no Bouken (Japan).zip")" = "Hero no Bouken (Japan).$EXT" ]
+check "the site's note is gone, and said so" [ "$(unzip -Z1 "$G/Hero (USA).zip")" = "Hero (USA).$EXT" ] && has "$W/c1" "holds Site's note.txt"
+check "an unknown ROM keeps its name" [ "$(unzip -Z1 "$G/Homebrew.zip")" = "Homebrew.$EXT" ]
+check "the zipped ROM is the same" [ "$(unzip -p "$G/Solo (USA).zip" | sha1sum | cut -d' ' -f1)" = "$(sha "$S/Solo (USA).$EXT")" ]
+bash "$T/$P-compress.sh" "$G" > "$W/c2" 2>&1
+check "second time: nothing to do" has "$W/c2" "Zipped 0; 4 already"
+sha1sum "$G"/*.zip > "$W/sums"
+
+echo "== decompress"
+bash "$T/$P-decompress.sh" -n "$G" > "$W/d0" 2>&1
+check "dry run" has "$W/d0" "would unzip: Hero (USA).zip -> Hero (USA).$EXT" && [ -f "$G/Hero (USA).zip" ]
+bash "$T/$P-decompress.sh" "$G" > "$W/d1" 2>&1
+check "decompress: 4 unzipped" has "$W/d1" "Unzipped 4 zip(s)"
+check "the ROMs are back, unchanged" [ "$(sha "$G/Hero no Bouken (Japan).$EXT")" = "$(sha "$S/Hero no Bouken (Japan).$EXT")" ] && [ -z "$(find "$G" -name '*.zip')" ]
+bash "$T/$P-compress.sh" "$G" > /dev/null 2>&1
+check "compressing again gives the very same zips" sha1sum -c --quiet "$W/sums"
+python3 -I - "$S/Hero (USA).$EXT" "$S/Solo (USA).$EXT" "$G/two.zip" "$EXT" <<'EOF'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[3], "w") as z: z.write(sys.argv[1], "1." + sys.argv[4]); z.write(sys.argv[2], "2." + sys.argv[4])
+EOF
+bash "$T/$P-decompress.sh" "$G/two.zip" > "$W/d2" 2>&1
+check "a zip of several ROMs is left alone" [ -f "$G/two.zip" ]
+check "... and said so" has "$W/d2" "holds 2 ROMs"
+rm -f "$G/two.zip"
+cp "$S/Solo (USA).$EXT" "$W/solo.$EXT"; cp "$W/solo.$EXT" "$G/Solo (USA).$EXT"
+bash "$T/$P-decompress.sh" "$G/Solo (USA).zip" > "$W/d3" 2>&1
+check "a name that's taken is skipped, nothing overwritten" has "$W/d3" "exists" && [ -f "$G/Solo (USA).zip" ]
+rm -f "$G/Solo (USA).$EXT"
+L="$W/lvl"; mkdir -p "$L"; cp "$S/Solo (USA).$EXT" "$L/"
+bash "$T/$P-compress.sh" --level 6 "$L" > /dev/null 2>&1
+check "--level 6: a plain zip at that level" [ "$(ZIPINFO "$L/Solo (USA).zip")" = "zip 6" ]
+
+echo "== group / ungroup"
+mkdir -p "$G/Mine"; cp "$S/Hero (Europe).$EXT" "$G/Mine/"                # a folder of the user's own
+bash "$T/$P-group.sh" -n "$G" > "$W/g0" 2>&1
+check "dry run: the two Hero versions" has "$W/g0" "would move: Hero (USA).zip -> Hero/" && has "$W/g0" "would move: Hero no Bouken (Japan).zip -> Hero/"
+check "dry run: a game you have once stays" not has "$W/g0" "Solo"
+bash "$T/$P-group.sh" "$G" > "$W/g1" 2>&1
+check "group: moved into Hero/" [ -f "$G/Hero/Hero (USA).zip" ] && [ -f "$G/Hero/Hero no Bouken (Japan).zip" ]
+check "files in other folders aren't moved" [ -f "$G/Mine/Hero (Europe).$EXT" ]
+bash "$T/$P-group.sh" -n --all "$G" > "$W/g2" 2>&1
+check "--all: games you have once too" has "$W/g2" "would move: Solo (USA).zip -> Solo/"
+check "--all: unknown ROMs stay" not has "$W/g2" "Homebrew"
+bash "$T/$P-ungroup.sh" "$G" > "$W/u1" 2>&1
+check "ungroup: back, folder removed" [ -f "$G/Hero (USA).zip" ] && [ -f "$G/Hero no Bouken (Japan).zip" ] && [ ! -e "$G/Hero" ]
+check "ungroup leaves other folders alone" [ -f "$G/Mine/Hero (Europe).$EXT" ]
+bash "$T/$P-group.sh" "$G" > /dev/null 2>&1; echo "keep" > "$G/Hero/notes.txt"
+bash "$T/$P-ungroup.sh" "$G/Hero" > "$W/u2" 2>&1
+check "ungroup a game folder itself; kept while it holds other files" [ -f "$G/Hero (USA).zip" ] && has "$W/u2" "kept Hero/" && [ -f "$G/Hero/notes.txt" ]
+
+echo
+echo "$PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

@@ -1,0 +1,310 @@
+#!/usr/bin/env bash
+# lib/romset.sh - compress/decompress and group/ungroup for cartridge ROM
+# sets verified against No-Intro. Kept identical in every tool that uses
+# it (nintendo-nes, nintendo-snes); the tool sets, before sourcing it:
+#   RS_NAME     the system, for messages ("NES")
+#   RS_SCAN     its scan script (<scan> --tsv <file-or-folder>...: file,
+#               ROM inside, size, CRC32, data CRC32, format, extra, status,
+#               No-Intro game, No-Intro file name)
+#   RS_DATA     its data folder (the Parent/Clone list goes there too)
+#   RS_PREFIX   file name prefix there ("nes")
+#   RS_PC_NAME  the No-Intro Parent/Clone DAT's name
+#   RS_INDEX    its No-Intro index (crc, size, sha1, ...: to check the
+#               Parent/Clone list against)
+#
+# Zips: romzip.pl (next to this file) writes them. TorrentZip is the
+# format No-Intro sets come in: the same ROM always gives the same zip, so
+# a ROM matching the No-Intro DAT gives the zip everyone else has.
+#
+# Parent/Clone: No-Intro's own lists (DAT-o-MATIC's "Parent/Clone XML")
+# say which dumps are the same game (regions, revisions): each clone names
+# its parent. libretro's copy of the lists leaves that out, so the daily
+# Parent/Clone pack is read from a public mirror on GitHub (dantob/auto-
+# datfile-generator, rebuilt from DAT-o-MATIC every day). The pack is about
+# 100 MB for all systems: only this system's DAT is read out of it (HTTP
+# range requests), and only when the mirror's list says its version
+# changed. It's checked to be this system's list and to agree with the
+# No-Intro list in use.
+ROMSET_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROMZIP="$ROMSET_DIR/romzip.pl"
+RS_PC_LIST_URL="${CURATOR_PC_LIST_URL:-https://github.com/dantob/auto-datfile-generator/releases/latest/download/no-intro_parent-clone.xml}"
+RS_PC_ZIP_URL="${CURATOR_PC_ZIP_URL:-https://github.com/dantob/auto-datfile-generator/releases/latest/download/no-intro_parent-clone.zip}"
+RS_PC_DAT="$RS_DATA/$RS_PREFIX-pc.dat"
+RS_PC_TSV="$RS_DATA/$RS_PREFIX-pc.tsv"        # game<TAB>title (the group's folder name)
+RS_PC_VERSION="$RS_DATA/$RS_PREFIX-pc.version"
+
+rs_crc() { cksum -a crc32b "${1:--}" 2>/dev/null | awk '{ printf "%08x\n", $1 }'; }
+rs_need_perl() {
+    perl -MCompress::Raw::Zlib -e 1 2>/dev/null || { echo "Perl with its Compress::Raw::Zlib module is needed (it comes with Perl)." >&2; return 1; }
+}
+
+# ---------------------------------------------------------------- zips
+
+rs_style_label() {   # rs_style_label <style>
+    case "$1" in torrentzip) echo "TorrentZip" ;; *) echo "zip, deflate level ${1#zip }" ;; esac
+}
+
+# romset_compress [-n] [--level <1-9>] <file-or-folder>...
+# Makes each ROM's zip the one No-Intro sets have: a TorrentZip holding just
+# the ROM, named as No-Intro names it (for a verified dump; others keep
+# their name). A TorrentZip of a dump is the same, byte for byte, for
+# everyone, so the zip itself matches a clean No-Intro set.
+#   a loose ROM       becomes "<name>.zip"
+#   a zip that isn't  (not a TorrentZip, other files in it such as a site's
+#   that already      note, or the ROM inside not named as No-Intro names
+#                     it) is made again; what's left out is listed
+# The new zip is checked (the ROM read back, CRC32 compared) before the old
+# file is removed. --level <n>: a plain zip at that deflate level instead
+# (not matching No-Intro sets). Skipped: archives holding several ROMs,
+# .7z archives, and names that are taken. Nothing is overwritten.
+romset_compress() {
+    local dry=0 style=torrentzip f inner size crc dcrc fmt x status game rname rc=0 n=0 same=0 skipped=0
+    local dir src name zip why tmp got extra
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -n) dry=1 ;;
+            --torrentzip) style=torrentzip ;;
+            --level) [[ "${2:-}" =~ ^[1-9]$ ]] || { echo "--level needs 1-9" >&2; return 1; }; style="zip $2"; shift ;;
+            *) break ;;
+        esac
+        shift
+    done
+    [ $# -gt 0 ] || { echo "Name the ROMs or folders to compress." >&2; return 1; }
+    rs_need_perl || return 1
+    [ "$dry" -eq 1 ] && echo "Dry run: nothing will be changed."
+    local rows; rows="$(mktemp)"
+    "$RS_SCAN" --tsv "$@" > "$rows"
+    declare -A count=()
+    while IFS=$'\x1f' read -r f inner _; do [ -n "$inner" ] && [ "$f" != ERROR ] && count[$f]=$(( ${count[$f]:-0} + 1 )); done < <(tr '\t' '\037' < "$rows")
+    while IFS=$'\x1f' read -r f inner size crc dcrc fmt x status game rname; do
+        [ "$f" = ERROR ] && { echo "! $inner"; rc=1; continue; }
+        dir="$(dirname "$f")"
+        # the ROM's name in the zip: No-Intro's for a verified dump
+        if [ "$status" = verified ] && [ -n "$rname" ]; then name="${rname//\//-}"
+        elif [ -n "$inner" ]; then name="$(basename "$inner")"; else name="$(basename "$f")"; fi
+        why=""
+        if [ -n "$inner" ]; then
+            case "${f,,}" in *.zip) ;; *) echo "  skip (only zips): $(basename "$f")"; skipped=$((skipped + 1)); continue ;; esac
+            [ "${count[$f]}" -eq 1 ] || { echo "  skip (holds ${count[$f]} ROMs): $(basename "$f")"; skipped=$((skipped + 1)); continue; }
+            extra="$(unzip -Z1 "$f" 2>/dev/null | grep -v '/$' | grep -vxF -- "$inner" | paste -sd, | sed 's/,/, /g')"
+            [ "$(perl "$ROMZIP" info "$f" 2>/dev/null)" = "$style" ] || why="not a $(rs_style_label "$style")"
+            [ -n "$extra" ] && why="${why:+$why; }holds $extra"
+            [ "$inner" = "$name" ] || why="${why:+$why; }the ROM inside is \"$inner\""
+            if [ -z "$why" ]; then same=$((same + 1)); continue; fi
+        fi
+        zip="$dir/${name%.*}.zip"
+        if [ -n "$inner" ] && [ "$zip" != "$f" ] && [ -e "$zip" ]; then zip="$f"; fi   # keep its name if the new one is taken
+        if [ -z "$inner" ] && [ -e "$zip" ]; then echo "  skip (\"$(basename "$zip")\" exists): $(basename "$f")"; skipped=$((skipped + 1)); continue; fi
+        if [ "$dry" -eq 1 ]; then
+            if [ -n "$inner" ]; then echo "  would rezip: $(basename "$f")$([ "$zip" != "$f" ] && echo " -> $(basename "$zip")") ($why)"
+            else echo "  would zip: $(basename "$f") -> $(basename "$zip") ($(rs_style_label "$style"))"; fi
+            n=$((n + 1)); continue
+        fi
+        tmp="$(mktemp -d "$dir/.curator-zip.XXXXXX")" || { rc=1; continue; }
+        if [ -n "$inner" ]; then
+            unzip -q -o "$f" -d "$tmp/x" 2>/dev/null
+            src="$tmp/x/$inner"
+            [ -f "$src" ] && [ "$(rs_crc "$src")" = "$crc" ] || { echo "  $(basename "$f"): the ROM didn't unpack right: left alone" >&2; rm -rf "$tmp"; rc=1; continue; }
+            mv -- "$src" "$tmp/$name"
+        else
+            cp -p -- "$f" "$tmp/$name" || { rm -rf "$tmp"; rc=1; continue; }
+        fi
+        if [ "$style" = torrentzip ]; then perl "$ROMZIP" torrentzip "$tmp/new.zip" "$tmp/$name"
+        else perl "$ROMZIP" zip "${style#zip }" "$tmp/new.zip" "$tmp/$name"; fi || { echo "  couldn't zip $(basename "$f")" >&2; rm -rf "$tmp"; rc=1; continue; }
+        got="$(unzip -p "$tmp/new.zip" 2>/dev/null | rs_crc)"
+        [ "$got" = "$crc" ] || { echo "  $(basename "$f"): the new zip doesn't read back the same: left alone" >&2; rm -rf "$tmp"; rc=1; continue; }
+        touch -r "$f" "$tmp/new.zip"
+        if [ "$zip" = "$f" ]; then mv -f -- "$tmp/new.zip" "$zip"
+        else mv -n -- "$tmp/new.zip" "$zip" && [ -f "$zip" ] && rm -f -- "$f"; fi
+        rm -rf "$tmp"
+        if [ -n "$inner" ]; then echo "  rezipped: $(basename "$f")$([ "$zip" != "$f" ] && echo " -> $(basename "$zip")") (was: $why)"
+        else echo "  zipped: $(basename "$f") -> $(basename "$zip") ($(rs_style_label "$style"))"; fi
+        n=$((n + 1))
+    done < <(tr '\t' '\037' < "$rows")
+    rm -f "$rows"
+    echo "$([ "$dry" -eq 1 ] && echo "Would zip" || echo "Zipped") $n; $same already as No-Intro sets have them; skipped $skipped."
+    return "$rc"
+}
+
+# romset_decompress [-n] <file-or-folder>...
+# Each zip holding one ROM becomes that loose ROM (named as inside the
+# zip), checked against the CRC32 before the zip is removed. Other files in
+# the zip (a site's note, say) are left out and listed. Skipped: zips
+# holding several ROMs, .7z archives, and ROMs whose name is taken.
+romset_decompress() {
+    local dry=0 f inner size crc rest dir out n=0 skipped=0 rc=0 tmp extra
+    [ "${1:-}" = -n ] && { dry=1; shift; }
+    [ $# -gt 0 ] || { echo "Name the zips or folders to decompress." >&2; return 1; }
+    [ "$dry" -eq 1 ] && echo "Dry run: nothing will be changed."
+    local rows; rows="$(mktemp)"
+    "$RS_SCAN" --tsv "$@" > "$rows"
+    declare -A count=()
+    while IFS=$'\x1f' read -r f inner _; do [ -n "$inner" ] && [ "$f" != ERROR ] && count[$f]=$(( ${count[$f]:-0} + 1 )); done < <(tr '\t' '\037' < "$rows")
+    while IFS=$'\x1f' read -r f inner size crc rest; do
+        [ "$f" = ERROR ] && { echo "! $inner"; rc=1; continue; }
+        [ -n "$inner" ] || continue
+        case "${f,,}" in *.zip) ;; *) echo "  skip (only zips): $(basename "$f")"; skipped=$((skipped + 1)); continue ;; esac
+        [ "${count[$f]}" -eq 1 ] || { echo "  skip (holds ${count[$f]} ROMs): $(basename "$f")"; skipped=$((skipped + 1)); continue; }
+        dir="$(dirname "$f")"; out="$dir/$(basename "$inner")"
+        if [ -e "$out" ]; then echo "  skip (\"$(basename "$out")\" exists): $(basename "$f")"; skipped=$((skipped + 1)); continue; fi
+        extra="$(unzip -Z1 "$f" 2>/dev/null | grep -v '/$' | grep -vxF -- "$inner" | paste -sd, | sed 's/,/, /g')"
+        if [ "$dry" -eq 1 ]; then echo "  would unzip: $(basename "$f") -> $(basename "$out")${extra:+ (leaving out: $extra)}"; n=$((n + 1)); continue; fi
+        tmp="$(mktemp -d "$dir/.curator-unzip.XXXXXX")" || { rc=1; continue; }
+        unzip -q -o "$f" -d "$tmp" 2>/dev/null
+        if [ ! -f "$tmp/$inner" ] || [ "$(rs_crc "$tmp/$inner")" != "$crc" ]; then
+            echo "  $(basename "$f"): the ROM didn't unpack right: kept the zip" >&2; rm -rf "$tmp"; rc=1; continue
+        fi
+        mv -n -- "$tmp/$inner" "$out" && [ -f "$out" ] || { echo "  couldn't write $out" >&2; rm -rf "$tmp"; rc=1; continue; }
+        rm -rf "$tmp"; touch -r "$f" "$out"; rm -f -- "$f"
+        echo "  unzipped: $(basename "$f") -> $(basename "$out")${extra:+ (left out: $extra)}"; n=$((n + 1))
+    done < <(tr '\t' '\037' < "$rows")
+    rm -f "$rows"
+    echo "$([ "$dry" -eq 1 ] && echo "Would unzip" || echo "Unzipped") $n zip(s); skipped $skipped."
+    return "$rc"
+}
+
+# ---------------------------------------------------------------- Parent/Clone
+
+# romset_pc_update [--auto] - gets this system's Parent/Clone list if the
+# mirror has a newer one (--auto: at most every 10 minutes, quiet unless
+# something changed or failed)
+romset_pc_update() {
+    local auto=0 list ver have re tmp name games known
+    [ "${1:-}" = --auto ] && auto=1
+    if [ "$auto" -eq 1 ] && [ -s "$RS_PC_TSV" ] && [ -n "$(find "$RS_PC_VERSION" -mmin -10 2>/dev/null)" ]; then return 0; fi
+    rs_need_perl || return 1
+    mkdir -p "$RS_DATA"; tmp="$(mktemp -d)"
+    if ! curl -fsSL -m 60 --retry 2 -o "$tmp/list.xml" "$RS_PC_LIST_URL"; then
+        echo "Couldn't check for a newer $RS_NAME Parent/Clone list ($RS_PC_LIST_URL)$([ -s "$RS_PC_TSV" ] && echo ": using the one here")." >&2
+        rm -rf "$tmp"; [ -s "$RS_PC_TSV" ]; return
+    fi
+    ver="$(tr -d '\n' < "$tmp/list.xml" | sed 's#<datfile>#\n#g' | grep -F "<name>$RS_PC_NAME</name>" | sed -n 's#.*<version>\([^<]*\)</version>.*#\1#p' | head -n1)"
+    [ -n "$ver" ] || { echo "The mirror lists no \"$RS_PC_NAME\"." >&2; rm -rf "$tmp"; [ -s "$RS_PC_TSV" ]; return; }
+    have="$(cat "$RS_PC_VERSION" 2>/dev/null)"
+    if [ "$have" = "$ver" ] && [ -s "$RS_PC_TSV" ]; then
+        touch "$RS_PC_VERSION"; [ "$auto" -eq 1 ] || echo "$RS_NAME Parent/Clone list: up to date ($ver)."
+        rm -rf "$tmp"; return 0
+    fi
+    echo "Getting the $RS_NAME Parent/Clone list $ver (only this system's DAT, out of the mirror's pack)..." >&2
+    re="^$(printf '%s' "$RS_PC_NAME" | sed 's/[][\.*^$()+?{}|]/\\&/g') \\("
+    name="$(perl "$ROMZIP" remote "$RS_PC_ZIP_URL" "$re" "$tmp/pc.dat")" || { rm -rf "$tmp"; [ -s "$RS_PC_TSV" ]; return; }
+    # this system's list, and agreeing with the No-Intro list in use
+    grep -q "<name>$(printf '%s' "$RS_PC_NAME" | sed 's/&/\&amp;/g')</name>" <(head -c 4096 "$tmp/pc.dat") \
+        || { echo "The Parent/Clone file ($name) isn't the $RS_NAME list: not used." >&2; rm -rf "$tmp"; return 1; }
+    games="$(grep -c '<game ' "$tmp/pc.dat")"
+    [ "$games" -gt 100 ] || { echo "The Parent/Clone file has too few games ($games): not used." >&2; rm -rf "$tmp"; return 1; }
+    if [ -s "$RS_INDEX" ]; then
+        known="$(grep -o 'sha1="[0-9a-f]*"' "$tmp/pc.dat" | cut -d'"' -f2 | sort -u | LC_ALL=C join - <(cut -f3 "$RS_INDEX" | LC_ALL=C sort -u) | wc -l)"
+        total="$(grep -o 'sha1="[0-9a-f]*"' "$tmp/pc.dat" | sort -u | wc -l)"
+        [ $(( known * 100 )) -ge $(( total * 80 )) ] || { echo "The Parent/Clone list doesn't agree with the No-Intro list ($known of $total dumps found): not used." >&2; rm -rf "$tmp"; return 1; }
+    fi
+    mv -f "$tmp/pc.dat" "$RS_PC_DAT"
+    rs_pc_index && printf '%s\n' "$ver" > "$RS_PC_VERSION"
+    echo "$RS_NAME Parent/Clone list: $ver ($games games, $(awk -F'\t' '{ t[$2] = 1 } END { print length(t) }' "$RS_PC_TSV") titles)." >&2
+    rm -rf "$tmp"
+}
+
+# rs_pc_index - game -> title: the group is the parent and its clones; its
+# title is the name of its USA release (else World, else Europe, else the
+# parent), without the parts in brackets: "Adventure Island"
+rs_pc_index() {
+    awk '
+        function un(s) { gsub(/&quot;/, "\"", s); gsub(/&apos;/, "\047", s); gsub(/&lt;/, "<", s); gsub(/&gt;/, ">", s); gsub(/&amp;/, "\\&", s); return s }
+        /<game / {
+            n = $0; sub(/.*<game name="/, "", n); sub(/".*/, "", n); n = un(n)
+            p = n; if (match($0, /cloneof="[^"]*"/)) { p = un(substr($0, RSTART + 9, RLENGTH - 10)) }
+            grp[n] = p; names[++c] = n
+            r = (n ~ /\((USA|USA, [^)]*|[^)]*, USA)\)/) ? 1 : (n ~ /\(World\)/) ? 2 : (n ~ /\((Europe|Europe, [^)]*)\)/) ? 3 : 9
+            if (n == p && r > 4) r = 4
+            if (!(p in best) || r < rank[p] || (r == rank[p] && length(n) < length(best[p]))) { best[p] = n; rank[p] = r }
+        }
+        END {
+            for (i = 1; i <= c; i++) {
+                n = names[i]; t = best[grp[n]]
+                gsub(/ \([^)]*\)/, "", t); gsub(/ \[[^]]*\]/, "", t); gsub(/\//, "-", t); sub(/ +$/, "", t)
+                print n "\t" t
+            }
+        }' "$RS_PC_DAT" | LC_ALL=C sort -u > "$RS_PC_TSV.part" && mv -f "$RS_PC_TSV.part" "$RS_PC_TSV"
+}
+
+romset_pc_ready() { [ -s "$RS_PC_TSV" ]; }
+romset_pc_version() { cat "$RS_PC_VERSION" 2>/dev/null; }
+
+# rs_titles <rows file> - "file<TAB>title" for each file holding one known ROM
+rs_titles() {
+    awk -F'\t' 'NR == FNR { t[$1] = $2; next }
+                $1 != "ERROR" { n[$1]++; g[$1] = $9 }
+                END { for (f in n) if (n[f] == 1 && (g[f] in t)) print f "\t" t[g[f]] }' "$RS_PC_TSV" "$1"
+}
+
+# romset_group [-n] [--all] <folder>...
+# Puts the regional versions (and revisions) of a game, as No-Intro links
+# them, into one folder named after the game: <folder>/Adventure Island/.
+# Only titles you have two or more files of (--all: every known game). Only
+# files directly in the folder are moved; nothing is overwritten.
+romset_group() {
+    local dry=0 all=0 d f t n=0 skipped=0 rc=0 rows
+    while [ $# -gt 0 ]; do case "$1" in -n) dry=1 ;; --all) all=1 ;; *) break ;; esac; shift; done
+    [ $# -gt 0 ] || { echo "Name the folders to group." >&2; return 1; }
+    romset_pc_ready || { echo "No Parent/Clone list yet (it's downloaded first; check the connection)." >&2; return 1; }
+    [ "$dry" -eq 1 ] && echo "Dry run: nothing will be moved."
+    rows="$(mktemp)"
+    for d in "$@"; do
+        [ -d "$d" ] || { echo "Not a folder: $d" >&2; rc=1; continue; }
+        d="${d%/}"
+        "$RS_SCAN" --tsv --shallow "$d" > "$rows.scan"
+        rs_titles "$rows.scan" | awk -F'\t' -v d="$d" '{ x = $1; sub(/\/[^\/]*$/, "", x) } x == d' > "$rows"
+        declare -A cnt=()
+        while IFS=$'\t' read -r f t; do cnt[$t]=$(( ${cnt[$t]:-0} + 1 )); done < "$rows"
+        while IFS=$'\t' read -r f t; do
+            [ "$all" -eq 1 ] || [ "${cnt[$t]}" -ge 2 ] || continue
+            if [ -e "$d/$t/$(basename "$f")" ]; then echo "  skip (\"$t/$(basename "$f")\" exists): $(basename "$f")"; skipped=$((skipped + 1)); continue; fi
+            if [ "$dry" -eq 1 ]; then echo "  would move: $(basename "$f") -> $t/"; n=$((n + 1)); continue; fi
+            mkdir -p "$d/$t" && mv -n -- "$f" "$d/$t/" && [ ! -e "$f" ] \
+                && { echo "  moved: $(basename "$f") -> $t/"; n=$((n + 1)); } || { echo "  couldn't move $f" >&2; rc=1; }
+        done < <(sort -t$'\t' -k2,2 -k1,1 "$rows")
+        unset cnt
+    done
+    rm -f "$rows" "$rows.scan"
+    echo "$([ "$dry" -eq 1 ] && echo "Would move" || echo "Moved") $n file(s); skipped $skipped."
+    return "$rc"
+}
+
+# romset_ungroup [-n] <folder>...
+# Undoes romset_group: a game folder (the folder given, or one directly in
+# it) whose ROMs are all versions of the game it's named after has them
+# moved back up a level, and is removed when empty. Other folders are left
+# alone.
+romset_ungroup() {
+    local dry=0 d g f t n=0 skipped=0 rc=0 rows bad
+    [ "${1:-}" = -n ] && { dry=1; shift; }
+    [ $# -gt 0 ] || { echo "Name the folders to ungroup." >&2; return 1; }
+    romset_pc_ready || { echo "No Parent/Clone list yet (it's downloaded first; check the connection)." >&2; return 1; }
+    [ "$dry" -eq 1 ] && echo "Dry run: nothing will be moved."
+    rows="$(mktemp)"
+    for d in "$@"; do
+        [ -d "$d" ] || { echo "Not a folder: $d" >&2; rc=1; continue; }
+        d="${d%/}"
+        { printf '%s\n' "$d"; find "$d" -mindepth 1 -maxdepth 1 -type d ! -name '.*' | LC_ALL=C sort; } | while IFS= read -r g; do
+            [ -n "$(find "$g" -mindepth 1 -maxdepth 1 -type d 2>/dev/null)" ] && continue   # game folders have no subfolders
+            "$RS_SCAN" --tsv --shallow "$g" > "$rows.scan" 2>/dev/null
+            [ -s "$rows.scan" ] || continue
+            rs_titles "$rows.scan" > "$rows"
+            # every ROM in it known, and all of this folder's game
+            bad="$(awk -F'\t' '$1 != "ERROR" { print $1 }' "$rows.scan" | sort -u | while IFS= read -r f; do
+                       t="$(awk -F'\t' -v f="$f" '$1 == f { print $2 }' "$rows")"; [ "$t" = "$(basename "$g")" ] || echo x; done)"
+            [ -z "$bad" ] || continue
+            while IFS=$'\t' read -r f t; do
+                if [ -e "$(dirname "$g")/$(basename "$f")" ]; then echo "  skip (\"$(basename "$f")\" exists above): $t/$(basename "$f")"; continue; fi
+                if [ "$dry" -eq 1 ]; then echo "  would move: $t/$(basename "$f") -> ./"; continue; fi
+                mv -n -- "$f" "$(dirname "$g")/" && [ ! -e "$f" ] && echo "  moved: $t/$(basename "$f") -> ./" || echo "  couldn't move $f" >&2
+            done < "$rows"
+            if [ "$dry" -eq 0 ]; then
+                rmdir -- "$g" 2>/dev/null && echo "  removed the empty folder: $(basename "$g")/" \
+                    || echo "  kept $(basename "$g")/: it still holds other files"
+            fi
+        done
+    done
+    rm -f "$rows" "$rows.scan"
+    return "$rc"
+}

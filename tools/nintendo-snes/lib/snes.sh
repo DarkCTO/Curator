@@ -173,3 +173,16 @@ snes_dat_find() {
     [ -s "$SNES_INDEX" ] || return 1
     awk -F'\t' -v c="$1" -v s="$2" '$1 == c && $2 == s' "$SNES_INDEX"
 }
+
+# ---------------------------------------------------------------- zips, Parent/Clone (lib/romset.sh)
+RS_NAME=SNES
+RS_SCAN="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/snes-scan.sh"
+RS_DATA="$SNES_DATA"
+RS_PREFIX=snes
+RS_PC_NAME="Nintendo - Super Nintendo Entertainment System (Parent-Clone)"
+RS_INDEX="$SNES_INDEX"
+# snes_pc_auto - the newest Parent/Clone list before grouping (like snes_dat_auto)
+snes_pc_auto() {
+    [ "${SNES_DAT_AUTO:-1}" = 1 ] || return 0
+    romset_pc_update --auto || true
+}

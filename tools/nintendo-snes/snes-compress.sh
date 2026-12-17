@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# snes-compress.sh - zips SNES ROMs the way No-Intro sets have them.
+#
+# Usage: snes-compress.sh [-n] [--level <1-9>] <file-or-folder>...
+#
+# Each ROM gets the zip a clean No-Intro set has: a TorrentZip holding just
+# the ROM, named as No-Intro names it (verified dumps; others keep their
+# name). TorrentZip makes the same zip of the same ROM for everyone, so the
+# zip itself matches. A loose ROM is zipped; a zip that isn't like that
+# (not a TorrentZip, other files in it such as a site's note, the ROM
+# inside named differently) is made again, listing what it leaves out.
+# Each new zip is read back and checked before the old file is removed.
+# Nothing is overwritten. snes-decompress.sh undoes it.
+#
+#   -n           dry run: say what would be done
+#   --level <n>  a plain zip at that deflate level instead (it won't match
+#                No-Intro sets)
+set -uo pipefail
+export LC_ALL=C
+SNES_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+source "$SNES_DIR/lib/snes.sh"
+source "$SNES_DIR/lib/romset.sh"
+[ $# -gt 0 ] && [ "$1" != -h ] && [ "$1" != --help ] || { sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 1; }
+snes_dat_auto   # the newest No-Intro list first, for the names
+romset_compress "$@"

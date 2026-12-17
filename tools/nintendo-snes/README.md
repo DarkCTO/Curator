@@ -40,6 +40,47 @@ has one, and is matched without it:
 | copier header | the game data is right, behind a copier header (emulators skip it; No-Intro's dump has none) |
 | unknown | not in the list: a hack, translation, homebrew, bad dump, overdump, or newer than the list |
 
+## Zips and game folders
+
+**Compress** (`snes-compress.sh`) makes each ROM's zip the one a clean
+No-Intro set has. That's a **TorrentZip** holding just the ROM, under
+No-Intro's file name for a verified dump. TorrentZip always makes the same
+zip of the same ROM, byte for byte, so the zip itself matches everyone
+else's. A loose ROM is zipped. A zip that isn't like that is made again:
+one that isn't a TorrentZip, that holds other files (such as a download
+site's note), or whose ROM is named differently. What it leaves out is
+listed. Each new zip is read back and its CRC32 checked before the old file
+is removed, and nothing is overwritten. `--level <1-9>` makes a plain zip
+at that level instead, which won't match No-Intro sets. **Decompress**
+(`snes-decompress.sh`) turns zips holding one ROM back into loose ROMs,
+checked the same way.
+
+The zips are written by `lib/romzip.pl`, which uses only Perl and its
+standard modules. Perl's `Compress::Raw::Zlib` carries the classic zlib
+that TorrentZip's output is defined by. A system zlib may be zlib-ng
+(CachyOS ships it), which compresses differently, so tools built on it
+can't make matching TorrentZips.
+
+**Group** (`snes-group.sh`) puts the regional versions and revisions of a
+game into one folder. No-Intro's Parent/Clone list says which dumps are
+the same game: "Super Mario World - Super Mario Bros. 4 (Japan)" and "Super Mario World (USA)" are the same game, so both go into `snes/Super Mario World/`. The folder is named after the game's USA release,
+else World, else Europe, else the parent. By default only games you have
+two or more files of are grouped (`--all`: every known game), and only
+files directly in the folder are moved. **Ungroup** (`snes-ungroup.sh`)
+moves the files of such game folders back up and removes the empty
+folders. It leaves other folders alone.
+
+The Parent/Clone list is No-Intro's own (DAT-o-MATIC's "Parent/Clone XML").
+libretro's copy of the No-Intro lists leaves the parent/clone links out, so
+it comes from a public mirror that rebuilds DAT-o-MATIC's daily pack on
+GitHub ([dantob/auto-datfile-generator](https://github.com/dantob/auto-datfile-generator)).
+The pack holds every system (about 100 MB), so only the SNES DAT is read out
+of it, with HTTP range requests (about 3 MB), and only when the mirror's
+list shows a newer version. The list is checked to be the SNES one and to
+agree with the No-Intro list in use, since the mirror is a third party.
+`snes-dat.sh pc` gets it, and Group and Ungroup fetch it by themselves
+first (at most every 10 minutes). It's kept next to the No-Intro list.
+
 ## Scripts
 
 | Script | What it does |
@@ -47,8 +88,12 @@ has one, and is matched without it:
 | `snes-scan.sh` | Lists your games: `snes-scan.sh ~/ROMS`. Copies of the same game data are one game whatever their names (the id is `snes-` + the CRC32 of the data without a copier header), named from No-Intro, best copy first, with the cartridge's layout and any extra chip. `--tsv` gives one line per ROM; `--curator` Curator's scan format. |
 | `snes-check.sh` | Everything about a ROM: archive, copier header, the cartridge header (title, LoROM/HiROM/ExHiROM and where the header is, SlowROM/FastROM, the chips: DSP, Super FX, SA-1, S-DD1, SPC7110, ...; ROM size against the data's, save RAM, region and TV system, version), the checksum worked out from the data (mirroring a ROM whose size isn't a power of two, like the console does) against the header's, CRC32/MD5/SHA-1 with and without the copier header, and the No-Intro game, region and file name. |
 | `snes-rename.sh` | Renames files to their No-Intro names (`-n` for a dry run). An archive keeps its extension (`Game (USA).zip`); the ROM inside isn't renamed, since rewriting the archive would change its checksums. A loose ROM with a copier header keeps its own extension (`Game (USA).smc`), since it isn't No-Intro's `.sfc` byte for byte. Unknown dumps, archives holding several ROMs, and names already taken are skipped; a verified copy gets the name before other copies; nothing is overwritten. |
-| `snes-dat.sh` | The No-Intro list: `update` (only downloads a changed list; `--auto` is what the other scripts run first), `status`, `import <file>`. |
-| `tui.sh` | The menu: Setup (games folder, No-Intro list, logs), Browse (games by title; check and rename each), Verify (report for the whole folder), Rename (preview, then rename). Logs are saved in `tools/nintendo-snes/logs/`. |
+| `snes-compress.sh` | Zips ROMs as clean No-Intro sets have them: TorrentZip, just the ROM, No-Intro's name; rezips other zips (`-n` dry run, `--level <n>`). |
+| `snes-decompress.sh` | Unzips zips holding one ROM (`-n` dry run). |
+| `snes-group.sh` | Puts the versions of each game (No-Intro's Parent/Clone list) into one folder (`-n`, `--all`). |
+| `snes-ungroup.sh` | Moves them back out (`-n`). |
+| `snes-dat.sh` | The No-Intro list: `update` (only downloads a changed list; `--auto` is what the other scripts run first), `status`, `import <file>`, `pc` (the Parent/Clone list). |
+| `tui.sh` | The menu: Setup (games folder, No-Intro list, logs), Browse (games by title; check and rename each), Verify (report for the whole folder), Rename (preview, then rename), Compress, Decompress, Group, Ungroup (each previewed first). Logs are saved in `tools/nintendo-snes/logs/`. |
 
 ## In Curator and ES-DE
 
@@ -60,6 +105,8 @@ named after the game. Without this tool, the Other systems tool would link
 the whole folder instead.
 
 ## Tests
+
+`bash tests/romset_test.sh` (the same file in both tools) covers compress, decompress, group and ungroup. It uses synthetic ROMs, a synthetic No-Intro list and a synthetic Parent/Clone pack served from `file://`, so there's no game data. It checks the TorrentZip format with Python's zipfile (the sorting, the comment's CRC32, the fixed date and flags), that the same ROM gives the same zip, rezipping a site's zip, the round trip, refused overwrites, a Parent/Clone list that disagrees, and folders that aren't game folders.
 
 `bash tests/snes_test.sh`: synthetic ROMs (random bytes behind hand-made
 LoROM and HiROM cartridge headers with right and wrong checksums) and a

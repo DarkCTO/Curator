@@ -4,7 +4,8 @@
 set -uo pipefail
 T="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
-export XDG_CONFIG_HOME="$W/cfg"; unset CURATOR_ROOT CURATOR_GAMES_DIR
+export HOME="$W/home" XDG_CONFIG_HOME="$W/cfg" XDG_DATA_HOME="$W/data" XDG_CACHE_HOME="$W/cache"; mkdir -p "$HOME"
+unset CURATOR_ROOT CURATOR_GAMES_DIR
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS + 1)); echo "  ok   $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL $1"; }

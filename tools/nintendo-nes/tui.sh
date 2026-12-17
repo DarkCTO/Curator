@@ -12,6 +12,12 @@
 #            rename them to their No-Intro names
 #   Verify   the whole games folder against the No-Intro list (a report)
 #   Rename   rename every verified game to its No-Intro name (preview first)
+#   Compress zip every game as No-Intro sets have it: a TorrentZip holding
+#            just the ROM, so the zip matches too (nes-compress.sh)
+#   Decompress  unzip every game (nes-decompress.sh)
+#   Group    put the regional versions of each game (No-Intro's
+#            Parent/Clone list) into one folder (nes-group.sh)
+#   Ungroup  move them back (nes-ungroup.sh)
 #
 # Curator's Games screen calls it non-interactively too (see Curator's
 # README, "Games"):
@@ -38,6 +44,10 @@ fi
 SCAN_SH="$NES_DIR/nes-scan.sh"
 CHECK_SH="$NES_DIR/nes-check.sh"
 RENAME_SH="$NES_DIR/nes-rename.sh"
+COMPRESS_SH="$NES_DIR/nes-compress.sh"
+DECOMPRESS_SH="$NES_DIR/nes-decompress.sh"
+GROUP_SH="$NES_DIR/nes-group.sh"
+UNGROUP_SH="$NES_DIR/nes-ungroup.sh"
 DAT_SH="$NES_DIR/nes-dat.sh"
 LOG_DIR="$NES_DIR/logs"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/curator"
@@ -138,7 +148,9 @@ game_menu() {   # game_menu <id> <name> <summary> <file>...
     local -a files=("$@") items=()
     while true; do
         items=(); tui_game_items items   # Curator's (Play...), first
-        items+=("check" "Check: header, mapper, checksums, No-Intro match" "rename" "Rename to the No-Intro name")
+        items+=("check" "Check: header, mapper, checksums, No-Intro match" "rename" "Rename to the No-Intro name"
+                "compress" "Compress: zip it as No-Intro sets have it (TorrentZip)"
+                "decompress" "Decompress: unzip it")
         for f in "${files[@]}"; do items+=("$f" "  $(basename "$f")"); done
         choice="$(tui_menu "$name" "$summary
 $(dat_label)" "${items[@]}")" || return 0
@@ -149,6 +161,12 @@ $(dat_label)" "${items[@]}")" || return 0
                 show_preview "$name: rename preview" "$RENAME_SH" -n "${files[@]}"
                 tui_yesno "Rename" "Rename as previewed?" "Rename" "Cancel" || continue
                 run_job "Rename" rename "$RENAME_SH" "${files[@]}"
+                LIB_CHANGED=1; return 0 ;;
+            compress|decompress)
+                local sh="$COMPRESS_SH"; [ "$choice" = decompress ] && sh="$DECOMPRESS_SH"
+                show_preview "$name: $choice preview" "$sh" -n "${files[@]}"
+                tui_yesno "${choice^}" "${choice^} as previewed?" "${choice^}" "Cancel" || continue
+                run_job "${choice^}" "$choice" "$sh" "${files[@]}"
                 LIB_CHANGED=1; return 0 ;;
             *) show_preview "$(basename "$choice")" "$CHECK_SH" "$choice" ;;
         esac
@@ -213,7 +231,11 @@ Games folder: $(if [ -n "$(games_dir)" ]; then tui_tilde "$(games_dir)"; else ec
             "Setup"  "Games folder, No-Intro list, logs" \
             "Browse" "Your games by title: check, rename" \
             "Verify" "Verify every game against the No-Intro list (a report)" \
-            "Rename" "Rename every known game to its No-Intro name")" || break
+            "Rename" "Rename every known game to its No-Intro name" \
+            "Compress"   "Zip every game as No-Intro sets have it (TorrentZip, just the ROM)" \
+            "Decompress" "Unzip every game" \
+            "Group"      "Put the regional versions of each game into one folder" \
+            "Ungroup"    "Move them back out of those folders")" || break
         case "$choice" in
             Setup)  setup_screen ;;
             Browse) browse_screen ;;
@@ -225,6 +247,18 @@ Games folder: $(if [ -n "$(games_dir)" ]; then tui_tilde "$(games_dir)"; else ec
                 show_preview "Rename preview" "$RENAME_SH" -n "$(games_dir)"
                 tui_yesno "Rename" "Rename the games in $(tui_tilde "$(games_dir)") as previewed? Nothing is overwritten." "Rename" "Cancel" || continue
                 run_job "Rename" rename "$RENAME_SH" "$(games_dir)" ;;
+            Compress|Decompress|Group|Ungroup)
+                need_games_dir || continue
+                local sh what
+                case "$choice" in
+                    Compress)   sh="$COMPRESS_SH";   what="Zip the games in $(tui_tilde "$(games_dir)") as previewed? Each new zip is checked before the old file is removed." ;;
+                    Decompress) sh="$DECOMPRESS_SH"; what="Unzip the games in $(tui_tilde "$(games_dir)") as previewed? Each ROM is checked before its zip is removed." ;;
+                    Group)      sh="$GROUP_SH";      what="Move the files as previewed? Ungroup moves them back." ;;
+                    Ungroup)    sh="$UNGROUP_SH";    what="Move the files back as previewed?" ;;
+                esac
+                show_preview "$choice preview" "$sh" -n "$(games_dir)"
+                tui_yesno "$choice" "$what" "$choice" "Cancel" || continue
+                run_job "$choice" "${choice,,}" "$sh" "$(games_dir)" ;;
         esac
     done
     [ "$STANDALONE" -eq 1 ] && clear
