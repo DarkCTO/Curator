@@ -147,6 +147,7 @@ game_menu() {   # game_menu <id> <name> <summary> <file>...
     while true; do
         items=(); tui_game_items items   # Curator's (Play...), first
         items+=("check" "Check: cartridge header, chips, checksums, No-Intro match" "rename" "Rename to the No-Intro name"
+                "zips" "Zip check: TorrentZip? the ROM against No-Intro's checksums"
                 "compress" "Compress: zip it as No-Intro sets have it (TorrentZip)"
                 "decompress" "Decompress: unzip it")
         for f in "${files[@]}"; do items+=("$f" "  $(basename "$f")"); done
@@ -160,6 +161,7 @@ $(dat_label)" "${items[@]}")" || return 0
                 tui_yesno "Rename" "Rename as previewed?" "Rename" "Cancel" || continue
                 run_job "Rename" rename "$RENAME_SH" "${files[@]}"
                 LIB_CHANGED=1; return 0 ;;
+            zips) show_preview "$name: zip check" "$COMPRESS_SH" --check "${files[@]}" ;;
             compress|decompress)
                 local sh="$COMPRESS_SH"; [ "$choice" = decompress ] && sh="$DECOMPRESS_SH"
                 show_preview "$name: $choice preview" "$sh" -n "${files[@]}"
@@ -231,6 +233,7 @@ Games folder: $(if [ -n "$(games_dir)" ]; then tui_tilde "$(games_dir)"; else ec
             "Verify" "Verify every game against the No-Intro list (a report)" \
             "Rename" "Rename every known game to its No-Intro name" \
             "Compress"   "Zip every game as No-Intro sets have it (TorrentZip, just the ROM)" \
+            "Zips"       "Check the zips: TorrentZip, and each ROM against No-Intro's checksums" \
             "Decompress" "Unzip every game" \
             "Group"      "Put the regional versions of each game into one folder" \
             "Ungroup"    "Move them back out of those folders")" || break
@@ -245,6 +248,9 @@ Games folder: $(if [ -n "$(games_dir)" ]; then tui_tilde "$(games_dir)"; else ec
                 show_preview "Rename preview" "$RENAME_SH" -n "$(games_dir)"
                 tui_yesno "Rename" "Rename the games in $(tui_tilde "$(games_dir)") as previewed? Nothing is overwritten." "Rename" "Cancel" || continue
                 run_job "Rename" rename "$RENAME_SH" "$(games_dir)" ;;
+            Zips)
+                need_games_dir || continue
+                show_preview "Zips: how they stand against No-Intro" "$COMPRESS_SH" --check "$(games_dir)" ;;
             Compress|Decompress|Group|Ungroup)
                 need_games_dir || continue
                 local sh what

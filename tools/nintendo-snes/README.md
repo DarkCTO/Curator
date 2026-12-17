@@ -50,8 +50,14 @@ else's. A loose ROM is zipped. A zip that isn't like that is made again:
 one that isn't a TorrentZip, that holds other files (such as a download
 site's note), or whose ROM is named differently. What it leaves out is
 listed. Each new zip is read back and its CRC32 checked before the old file
-is removed, and nothing is overwritten. `--level <1-9>` makes a plain zip
-at that level instead, which won't match No-Intro sets. **Decompress**
+is removed, and nothing is overwritten. No-Intro lists the ROM's checksums, not the zip's,
+so for a dump in the list the ROM is read back out of the new zip and its
+size, CRC32, MD5, SHA-1 and name must be the list's. Otherwise the new zip
+is thrown away and the old file kept. `--check` (the menu's **Zips**)
+reports how each zip and loose ROM stands, changing nothing: ok (a
+TorrentZip holding just the ROM, which matches the list), to fix, not
+matching the list, or not in it. `--level <1-9>` makes a plain zip at that
+level instead, which won't match No-Intro sets. **Decompress**
 (`snes-decompress.sh`) turns zips holding one ROM back into loose ROMs,
 checked the same way.
 
@@ -88,7 +94,7 @@ first (at most every 10 minutes). It's kept next to the No-Intro list.
 | `snes-scan.sh` | Lists your games: `snes-scan.sh ~/ROMS`. Copies of the same game data are one game whatever their names (the id is `snes-` + the CRC32 of the data without a copier header), named from No-Intro, best copy first, with the cartridge's layout and any extra chip. `--tsv` gives one line per ROM; `--curator` Curator's scan format. |
 | `snes-check.sh` | Everything about a ROM: archive, copier header, the cartridge header (title, LoROM/HiROM/ExHiROM and where the header is, SlowROM/FastROM, the chips: DSP, Super FX, SA-1, S-DD1, SPC7110, ...; ROM size against the data's, save RAM, region and TV system, version), the checksum worked out from the data (mirroring a ROM whose size isn't a power of two, like the console does) against the header's, CRC32/MD5/SHA-1 with and without the copier header, and the No-Intro game, region and file name. |
 | `snes-rename.sh` | Renames files to their No-Intro names (`-n` for a dry run). An archive keeps its extension (`Game (USA).zip`); the ROM inside isn't renamed, since rewriting the archive would change its checksums. A loose ROM with a copier header keeps its own extension (`Game (USA).smc`), since it isn't No-Intro's `.sfc` byte for byte. Unknown dumps, archives holding several ROMs, and names already taken are skipped; a verified copy gets the name before other copies; nothing is overwritten. |
-| `snes-compress.sh` | Zips ROMs as clean No-Intro sets have them: TorrentZip, just the ROM, No-Intro's name; rezips other zips (`-n` dry run, `--level <n>`). |
+| `snes-compress.sh` | Zips ROMs as clean No-Intro sets have them: TorrentZip, just the ROM, No-Intro's name, each ROM checked against the list's size, CRC32, MD5 and SHA-1; rezips other zips (`-n` dry run, `--level <n>`, `--check` report). |
 | `snes-decompress.sh` | Unzips zips holding one ROM (`-n` dry run). |
 | `snes-group.sh` | Puts the versions of each game (No-Intro's Parent/Clone list) into one folder (`-n`, `--all`). |
 | `snes-ungroup.sh` | Moves them back out (`-n`). |

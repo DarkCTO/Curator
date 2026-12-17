@@ -44,6 +44,30 @@ rs_style_label() {   # rs_style_label <style>
     case "$1" in torrentzip) echo "TorrentZip" ;; *) echo "zip, deflate level ${1#zip }" ;; esac
 }
 
+# rs_dat_match <rom file> [<name>] - checks a ROM against the No-Intro list
+# by all its checksums. Prints "match<TAB>SHA-1" when its size, CRC32, MD5
+# and SHA-1 are one dump's in the list (and, given a name, that dump's file
+# name is it); else "mismatch<TAB>why" or "unknown".
+rs_dat_match() {
+    local f="$1" want="${2:-}" size crc md5 sha line
+    [ -s "$RS_INDEX" ] || { printf 'unknown\tno No-Intro list\n'; return; }
+    size="$(stat -c %s "$f")"; crc="$(rs_crc "$f")"
+    sha="$(sha1sum < "$f" | cut -d' ' -f1)"; md5="$(md5sum < "$f" | cut -d' ' -f1)"
+    line="$(awk -F'\t' -v h="$sha" '$3 == h { print; exit }' "$RS_INDEX")"
+    if [ -z "$line" ]; then
+        if awk -F'\t' -v c="$crc" -v s="$size" '$1 == c && $2 == s { f = 1 } END { exit !f }' "$RS_INDEX"; then
+            printf 'mismatch\tits CRC32 is in the list but its SHA-1 isn'"'"'t\n'
+        else printf 'unknown\n'; fi
+        return
+    fi
+    awk -F'\t' -v c="$crc" -v s="$size" -v m="$md5" -v n="$want" '{
+        if ($1 != c) { print "mismatch\tCRC32 differs from the list"; exit }
+        if ($2 != s) { print "mismatch\tsize differs from the list"; exit }
+        if ($4 != "" && $4 != m) { print "mismatch\tMD5 differs from the list"; exit }
+        if (n != "" && $6 != n) { print "mismatch\tNo-Intro names it \"" $6 "\""; exit }
+        print "match\t" $3 }' <<< "$line"
+}
+
 # romset_compress [-n] [--level <1-9>] <file-or-folder>...
 # Makes each ROM's zip the one No-Intro sets have: a TorrentZip holding just
 # the ROM, named as No-Intro names it (for a verified dump; others keep
@@ -53,8 +77,11 @@ rs_style_label() {   # rs_style_label <style>
 #   a zip that isn't  (not a TorrentZip, other files in it such as a site's
 #   that already      note, or the ROM inside not named as No-Intro names
 #                     it) is made again; what's left out is listed
-# The new zip is checked (the ROM read back, CRC32 compared) before the old
-# file is removed. --level <n>: a plain zip at that deflate level instead
+# The new zip is checked before the old file is removed: the ROM is read
+# back out of it and, for a dump in the No-Intro list, its size, CRC32, MD5
+# and SHA-1 and its name must be the list's (else the new zip is thrown
+# away). --check: a report of how each zip and loose ROM stands (TorrentZip
+# or not, other files, the ROM inside against the list), changing nothing. --level <n>: a plain zip at that deflate level instead
 # (not matching No-Intro sets). Skipped: archives holding several ROMs,
 # .7z archives, and names that are taken. Nothing is overwritten.
 romset_compress() {
@@ -64,6 +91,7 @@ romset_compress() {
         case "$1" in
             -n) dry=1 ;;
             --torrentzip) style=torrentzip ;;
+            --check) shift; romset_check "$@"; return ;;
             --level) [[ "${2:-}" =~ ^[1-9]$ ]] || { echo "--level needs 1-9" >&2; return 1; }; style="zip $2"; shift ;;
             *) break ;;
         esac
@@ -111,19 +139,70 @@ romset_compress() {
         fi
         if [ "$style" = torrentzip ]; then perl "$ROMZIP" torrentzip "$tmp/new.zip" "$tmp/$name"
         else perl "$ROMZIP" zip "${style#zip }" "$tmp/new.zip" "$tmp/$name"; fi || { echo "  couldn't zip $(basename "$f")" >&2; rm -rf "$tmp"; rc=1; continue; }
-        got="$(unzip -p "$tmp/new.zip" 2>/dev/null | rs_crc)"
+        unzip -p "$tmp/new.zip" > "$tmp/back" 2>/dev/null
+        got="$(rs_crc "$tmp/back")"
         [ "$got" = "$crc" ] || { echo "  $(basename "$f"): the new zip doesn't read back the same: left alone" >&2; rm -rf "$tmp"; rc=1; continue; }
+        # a No-Intro dump: the ROM in the zip must be the list's, every checksum and its name
+        local dm="" dmwhy=""
+        if [ "$status" = verified ]; then
+            IFS=$'\t' read -r dm dmwhy <<< "$(rs_dat_match "$tmp/back" "$name")"
+            [ "$dm" = match ] || { echo "  $(basename "$f"): the ROM in the new zip doesn't match No-Intro (${dmwhy:-$dm}): left alone" >&2; rm -rf "$tmp"; rc=1; continue; }
+        fi
         touch -r "$f" "$tmp/new.zip"
         if [ "$zip" = "$f" ]; then mv -f -- "$tmp/new.zip" "$zip"
         else mv -n -- "$tmp/new.zip" "$zip" && [ -f "$zip" ] && rm -f -- "$f"; fi
         rm -rf "$tmp"
-        if [ -n "$inner" ]; then echo "  rezipped: $(basename "$f")$([ "$zip" != "$f" ] && echo " -> $(basename "$zip")") (was: $why)"
-        else echo "  zipped: $(basename "$f") -> $(basename "$zip") ($(rs_style_label "$style"))"; fi
+        local note=""; [ "$dm" = match ] && note="; the ROM matches No-Intro: SHA-1 ${dmwhy:0:12}..."
+        if [ -n "$inner" ]; then echo "  rezipped: $(basename "$f")$([ "$zip" != "$f" ] && echo " -> $(basename "$zip")") (was: $why$note)"
+        else echo "  zipped: $(basename "$f") -> $(basename "$zip") ($(rs_style_label "$style")$note)"; fi
         n=$((n + 1))
     done < <(tr '\t' '\037' < "$rows")
     rm -f "$rows"
     echo "$([ "$dry" -eq 1 ] && echo "Would zip" || echo "Zipped") $n; $same already as No-Intro sets have them; skipped $skipped."
     return "$rc"
+}
+
+# romset_check <file-or-folder>... - how each zip and loose ROM stands
+# against a clean No-Intro set, changing nothing:
+#   ok        a TorrentZip holding just the ROM, named as No-Intro names
+#             it, and the ROM matches the list (size, CRC32, MD5, SHA-1)
+#   to fix    what Compress would change (not a TorrentZip, other files,
+#             the name inside; or a loose ROM)
+#   mismatch  the ROM's checksums aren't the list's dump
+#   unknown   not in the No-Intro list
+romset_check() {
+    local f inner size crc dcrc fmt x status game rname tmp m why issues ok=0 fix=0 bad=0 unk=0 rom
+    [ $# -gt 0 ] || { echo "Name the zips or folders to check." >&2; return 1; }
+    local rows; rows="$(mktemp)"; tmp="$(mktemp -d)"
+    "$RS_SCAN" --tsv "$@" > "$rows"
+    declare -A count=()
+    while IFS=$'\x1f' read -r f inner _; do [ -n "$inner" ] && [ "$f" != ERROR ] && count[$f]=$(( ${count[$f]:-0} + 1 )); done < <(tr '\t' '\037' < "$rows")
+    while IFS=$'\x1f' read -r f inner size crc dcrc fmt x status game rname; do
+        [ "$f" = ERROR ] && { echo "  ! $inner"; continue; }
+        issues=()
+        if [ -n "$inner" ]; then
+            case "${f,,}" in *.zip) ;; *) echo "  to fix:   $(basename "$f") (a .7z: Compress takes only zips)"; fix=$((fix + 1)); continue ;; esac
+            [ "${count[$f]}" -eq 1 ] || { echo "  to fix:   $(basename "$f") (holds ${count[$f]} ROMs)"; fix=$((fix + 1)); continue; }
+            rm -rf "$tmp/x"; unzip -q -o "$f" -d "$tmp/x" 2>/dev/null; rom="$tmp/x/$inner"
+            [ "$(perl "$ROMZIP" info "$f" 2>/dev/null)" = torrentzip ] || issues+=("not a TorrentZip")
+            local extra; extra="$(unzip -Z1 "$f" 2>/dev/null | grep -v '/$' | grep -vxF -- "$inner" | paste -sd, | sed 's/,/, /g')"
+            [ -n "$extra" ] && issues+=("holds $extra")
+        else
+            rom="$f"; issues+=("loose")
+        fi
+        IFS=$'\t' read -r m why <<< "$(rs_dat_match "$rom")"
+        if [ "$m" = match ] && [ -n "$inner" ] && [ "$inner" != "$rname" ]; then issues+=("the ROM inside is \"$inner\", No-Intro's name is \"$rname\""); fi
+        case "$m" in
+            match)
+                if [ "${#issues[@]}" -eq 0 ]; then echo "  ok:       $(basename "$f") (TorrentZip; the ROM matches No-Intro: size, CRC32, MD5, SHA-1 ${why:0:12}...)"; ok=$((ok + 1))
+                else echo "  to fix:   $(basename "$f") ($(IFS=';'; echo "${issues[*]}" | sed 's/;/; /g'); the ROM matches No-Intro)"; fix=$((fix + 1)); fi ;;
+            mismatch) echo "  mismatch: $(basename "$f") ($why)"; bad=$((bad + 1)) ;;
+            *)        echo "  unknown:  $(basename "$f") (not in the No-Intro list$([ "${#issues[@]}" -gt 0 ] && echo "; ${issues[*]}"))"; unk=$((unk + 1)) ;;
+        esac
+    done < <(tr '\t' '\037' < "$rows")
+    rm -rf "$rows" "$tmp"
+    echo "$ok as a clean No-Intro set has them, $fix to fix (Compress), $bad not matching No-Intro, $unk not in No-Intro."
+    [ "$bad" -eq 0 ]
 }
 
 # romset_decompress [-n] <file-or-folder>...

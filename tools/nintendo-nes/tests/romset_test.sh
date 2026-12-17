@@ -128,12 +128,20 @@ import sys, zipfile
 with zipfile.ZipFile(sys.argv[2], "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
     z.write(sys.argv[1], sys.argv[1].rsplit("/", 1)[1]); z.writestr("Site's note.txt", "downloaded from somewhere")
 EOF
+bash "$T/$P-compress.sh" --check "$G" > "$W/k0" 2>&1
+check "check: a site's zip is to fix" has "$W/k0" "to fix:   Hero (USA).zip (not a TorrentZip; holds Site's note.txt; the ROM matches No-Intro)"
+check "check: a loose ROM is to fix" has "$W/k0" "to fix:   jp.$EXT (loose; the ROM matches No-Intro)"
+check "check: an unknown ROM" has "$W/k0" "unknown:  Homebrew.$EXT"
 bash "$T/$P-compress.sh" -n "$G" > "$W/c0" 2>&1
 check "dry run: a site's zip is to be made again" has "$W/c0" "would rezip: Hero (USA).zip (not a TorrentZip; holds Site's note.txt)"
 check "dry run: a loose ROM is zipped under its No-Intro name" has "$W/c0" "would zip: jp.$EXT -> Hero no Bouken (Japan).zip (TorrentZip)"
 check "dry run changes nothing" [ -f "$G/jp.$EXT" ] && [ ! -e "$G/Hero no Bouken (Japan).zip" ]
 bash "$T/$P-compress.sh" "$G" > "$W/c1" 2>&1
 check "compress: 4 zipped" has "$W/c1" "Zipped 4; 0 already"
+check "each zip's ROM checked against No-Intro's checksums" has "$W/c1" "the ROM matches No-Intro: SHA-1 $(sha "$S/Solo (USA).$EXT" | cut -c1-12)..."
+bash "$T/$P-compress.sh" --check "$G" > "$W/k1" 2>&1
+check "check afterwards: all ok" has "$W/k1" "3 as a clean No-Intro set has them, 0 to fix (Compress), 0 not matching No-Intro, 1 not in No-Intro."
+check "check: ok names the checksums" has "$W/k1" "ok:       Hero no Bouken (Japan).zip (TorrentZip; the ROM matches No-Intro: size, CRC32, MD5, SHA-1"
 check "no loose ROMs left" [ -z "$(find "$G" -name "*.$EXT")" ]
 allz=1; for z in "$G"/*.zip; do [ "$(ZIPINFO "$z")" = torrentzip ] || allz=0; done
 check "every zip is a TorrentZip" [ "$allz" = 1 ]

@@ -2,6 +2,7 @@
 # snes-compress.sh - zips SNES ROMs the way No-Intro sets have them.
 #
 # Usage: snes-compress.sh [-n] [--level <1-9>] <file-or-folder>...
+#        snes-compress.sh --check <file-or-folder>...
 #
 # Each ROM gets the zip a clean No-Intro set has: a TorrentZip holding just
 # the ROM, named as No-Intro names it (verified dumps; others keep their
@@ -9,10 +10,16 @@
 # zip itself matches. A loose ROM is zipped; a zip that isn't like that
 # (not a TorrentZip, other files in it such as a site's note, the ROM
 # inside named differently) is made again, listing what it leaves out.
-# Each new zip is read back and checked before the old file is removed.
+# Each new zip is read back before the old file is removed: for a No-Intro
+# dump, the ROM in it must have the list's size, CRC32, MD5, SHA-1 and name,
+# else the new zip is thrown away. (No-Intro lists the ROM's checksums, not
+# the zip's: a TorrentZip of a matching ROM is the zip everyone has.)
 # Nothing is overwritten. snes-decompress.sh undoes it.
 #
 #   -n           dry run: say what would be done
+#   --check      a report instead, changing nothing: each zip and loose ROM
+#                ok (TorrentZip, just the ROM, matching the list), to fix,
+#                not matching the list, or not in it
 #   --level <n>  a plain zip at that deflate level instead (it won't match
 #                No-Intro sets)
 set -uo pipefail
