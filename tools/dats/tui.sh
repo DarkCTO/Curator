@@ -16,6 +16,9 @@
 #   Logs
 #
 # Logs: tools/dats/logs/. DATs: ${XDG_DATA_HOME:-~/.local/share}/curator/dats/.
+# Bash only: started as "sh curator" (a POSIX shell, or bash in POSIX mode,
+# which leaves $'\t' unexpanded in "${array[...]}"), start again under bash.
+case "${BASH_VERSION:-}:${SHELLOPTS:-}" in :*|*posix*) exec env -u SHELLOPTS -u POSIXLY_CORRECT bash "$0" "$@" ;; esac
 set -uo pipefail
 
 DATS_TOOL="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"

@@ -39,6 +39,9 @@
 #
 # Settings: ${XDG_CONFIG_HOME:-~/.config}/curator/es-de.conf.
 # Logs: tools/es-de/logs/.
+# Bash only: started as "sh curator" (a POSIX shell, or bash in POSIX mode,
+# which leaves $'\t' unexpanded in "${array[...]}"), start again under bash.
+case "${BASH_VERSION:-}:${SHELLOPTS:-}" in :*|*posix*) exec env -u SHELLOPTS -u POSIXLY_CORRECT bash "$0" "$@" ;; esac
 set -uo pipefail
 
 ESDE_TOOL_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"

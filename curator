@@ -20,6 +20,9 @@
 # A tool that can start games (ES-DE...) lets Games offer Play:
 #   # curator-tool-player: yes
 # (its tui.sh must handle --play, see the README's "Games").
+# Bash only: started as "sh curator" (a POSIX shell, or bash in POSIX mode,
+# which leaves $'\t' unexpanded in "${array[...]}"), start again under bash.
+case "${BASH_VERSION:-}:${SHELLOPTS:-}" in :*|*posix*) exec env -u SHELLOPTS -u POSIXLY_CORRECT bash "$0" "$@" ;; esac
 set -uo pipefail
 
 CURATOR_ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
@@ -125,7 +128,7 @@ discover_game_tools() {
 # G_GEN counts the scans (screens holding indexes notice a rescan).
 G_GEN=0
 games_scan() {
-    local tmp dir tname kind a b c line n=0 f r
+    local tmp dir tname kind a b c line n=0 f r key
     tmp="$(mktemp -d)"
     G_TOOL=(); G_TNAME=(); G_ID=(); G_NAME=(); G_SUM=(); G_TITLE=(); G_FILES=(); G_FILTERED=(); G_ERRORS=()
     G_GEN=$((G_GEN + 1))
@@ -165,7 +168,7 @@ games_scan() {
     if [ -f "$tmp/groups" ]; then
         while IFS=$'\t' read -r _ dir tname a b c title; do
             G_TOOL[n]="$dir"; G_TNAME[n]="$tname"; G_ID[n]="$a"; G_NAME[n]="$b"; G_SUM[n]="$c"; G_TITLE[n]="$title"
-            G_FILES[n]="${GF["$dir"$'\t'"$a"]:-}"; G_FILES[n]="${G_FILES[n]%$'\n'}"
+            key="$dir"$'\t'"$a"; G_FILES[n]="${GF[$key]:-}"; G_FILES[n]="${G_FILES[n]%$'\n'}"
             # filtered out: every file in a folder named "filtered" (a tool's filter moved them there)
             G_FILTERED[n]=0
             if [[ "${G_FILES[n]}" == */filtered/* ]]; then
