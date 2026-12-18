@@ -87,6 +87,19 @@ agree with the No-Intro list in use, since the mirror is a third party.
 `snes-dat.sh pc` gets it, and Group and Ungroup fetch it by themselves
 first (at most every 10 minutes). It's kept next to the No-Intro list.
 
+## Speed
+
+Files are read several at once (one per CPU; `CURATOR_JOBS=<n>` to
+change it), and the scan remembers what each file held, by its path,
+size, time and inode, in `~/.cache/curator/nintendo-snes/scan.cache`. A
+scan reads only new and changed files (on a 7,000-file NES folder: 24
+seconds the first time, under 4 after). Matching against the No-Intro list
+is done every time, so a new list needs no new read; a changed script
+starts the cache over. `CURATOR_SCAN_CACHE=0` reads every file again.
+Compress, Decompress and the zip check also work on several files at
+once; files that would become the same name are done one after the other,
+so nothing is overwritten.
+
 ## Scripts
 
 | Script | What it does |

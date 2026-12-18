@@ -211,8 +211,8 @@ exec /usr/bin/mv "\$@"
 EOF
 chmod +x "$W/bin/mv"
 prog() { rm -f "$W/seen"; PATH="$W/bin:$PATH" CURATOR_PROGRESS="$W/p.prog" "$@" > "$W/pout" 2>&1; }
-prog bash "$T/$P-group.sh" -n --all "$G"
-check "group reports reading n/N, then each move" grep -q "^1"$'\t'"[0-9]*"$'\t'"reading" "$W/seen" && grep -q $'\t'"looking at"$'\t' "$W/seen"
+CURATOR_SCAN_CACHE=0 prog bash "$T/$P-group.sh" -n --all "$G"
+check "group reports reading n/N, then each move" grep -q "^[0-9]*"$'\t'"[0-9]*"$'\t'"reading" "$W/seen" && grep -q $'\t'"looking at"$'\t' "$W/seen"
 check "the last update is n = N" awk -F'\t' 'END { exit !($1 == $2) }' "$W/seen"
 check "the progress file is gone afterwards" [ ! -e "$W/p.prog" ] && [ ! -e "$W/p.prog.part" ]
 prog bash "$T/$P-compress.sh" --check "$G"
@@ -221,6 +221,34 @@ prog bash "$T/$P-ungroup.sh" -n "$G"
 check "ungroup reports folders n/N" grep -q $'\t'"folders"$'\t' "$W/seen"
 bash "$T/$P-compress.sh" --check "$G" > "$W/pout" 2> "$W/perr"
 check "without a menu or terminal, no progress anywhere" [ ! -s "$W/perr" ] && not grep -q reading "$W/pout"
+
+echo "== several at once"
+X="$W/par"; mkdir -p "$X"
+for i in $(seq 1 12); do cp "$S/Solo (USA).$EXT" "$X/copy$i.$EXT"; done   # all become "Solo (USA).zip"
+for i in $(seq 1 30); do mkrom "$X/home$i.$EXT" 8; done                 # each its own zip
+CURATOR_JOBS=8 bash "$T/$P-compress.sh" "$X" > "$W/par1" 2>&1
+check "the same name from 12 files: one zip, the rest left alone" [ -f "$X/Solo (USA).zip" ] && [ "$(find "$X" -name "copy*.$EXT" | wc -l)" -eq 11 ]
+check "30 others zipped by 8 workers" [ "$(find "$X" -name 'home*.zip' | wc -l)" -eq 30 ] && [ -z "$(find "$X" -name "home*.$EXT")" ]
+check "the counts add up across workers" has "$W/par1" "Zipped 31; 0 already as No-Intro sets have them; skipped 11."
+check "no temporary folders left" [ -z "$(find "$X" -name '.curator-*')" ]
+okz=1; for i in 1 7 30; do unzip -p "$X/home$i.zip" > "$W/back"; [ "$(crc "$W/back")" = "$(unzip -Z -v "$X/home$i.zip" | awk '/32-bit CRC/ { print toupper($NF) }')" ] && [ "$(ZIPINFO "$X/home$i.zip")" = torrentzip ] || okz=0; done
+check "the zips read back, TorrentZips" [ "$okz" -eq 1 ]
+CURATOR_JOBS=8 bash "$T/$P-decompress.sh" "$X" > "$W/par2" 2>&1
+check "decompress by 8 workers: all back" [ "$(find "$X" -name 'home*.zip' | wc -l)" -eq 0 ] && [ "$(find "$X" -name "home*.$EXT" | wc -l)" -eq 30 ]
+check "and the one made from 12 copies" [ -f "$X/Solo (USA).$EXT" ] && [ ! -e "$X/Solo (USA).zip" ]
+
+echo "== the scan's cache"
+"$T/$P-scan.sh" --tsv "$X" > "$W/sc1" 2>/dev/null
+check "kept in the cache folder" [ -s "$XDG_CACHE_HOME/curator/nintendo-$P/scan.cache" ]
+"$T/$P-scan.sh" --tsv "$X" > "$W/sc2" 2>/dev/null
+check "a scan from the cache is the same" cmp -s "$W/sc1" "$W/sc2"
+CURATOR_SCAN_CACHE=0 CURATOR_JOBS=1 "$T/$P-scan.sh" --tsv "$X" > "$W/sc3" 2>/dev/null
+check "and the same as reading every file, one at a time" cmp -s "$W/sc1" "$W/sc3"
+cp "$S/Hero (USA).$EXT" "$X/home3.$EXT"
+"$T/$P-scan.sh" --tsv "$X" > "$W/sc4" 2>/dev/null
+check "a changed file is read again" grep -q "home3.$EXT"$'\t'".*verified"$'\t'"Hero (USA)" "$W/sc4"
+rm "$X/home4.$EXT"; "$T/$P-scan.sh" --tsv "$X" > "$W/sc5" 2>/dev/null
+check "a removed file is gone from the scan and the cache" not grep -q "home4.$EXT" "$W/sc5" && not grep -q "home4.$EXT" "$XDG_CACHE_HOME/curator/nintendo-$P/scan.cache"
 
 echo
 echo "$PASS passed, $FAIL failed"

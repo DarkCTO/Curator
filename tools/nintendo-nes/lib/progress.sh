@@ -25,3 +25,34 @@ progress_done() {
     elif [ -t 2 ] && ! [ -t 1 ]; then printf '\r\033[K' >&2; fi
     return 0
 }
+
+# curator_jobs - how many workers to run at once: CURATOR_JOBS, else the
+# number of CPUs
+curator_jobs() {
+    local j="${CURATOR_JOBS:-}"
+    [[ "$j" =~ ^[1-9][0-9]*$ ]] || j="$(nproc 2>/dev/null || echo 1)"
+    echo "$j"
+}
+
+# progress_wait <dir> <total> <what> <pid>... - reports the progress of
+# workers, each writing "count<TAB>item" to <dir>/n.<worker>, until they've
+# all finished
+progress_wait() {
+    local d="$1" total="$2" what="$3" p f k item last s running; shift 3
+    while :; do
+        running=0
+        for p; do kill -0 "$p" 2>/dev/null && { running=1; break; }; done
+        s=0; last=""
+        for f in "$d"/n.*; do
+            [ -f "$f" ] || continue
+            k=""; item=""; IFS=$'\t' read -r k item < "$f" 2>/dev/null
+            [[ "$k" =~ ^[0-9]+$ ]] || k=0
+            s=$(( s + k )); [ -n "$item" ] && last="$item"
+        done
+        progress "$s" "$total" "$what" "$last"
+        [ "$running" -eq 1 ] || break
+        sleep 0.25
+    done
+    wait "$@" 2>/dev/null
+    return 0
+}

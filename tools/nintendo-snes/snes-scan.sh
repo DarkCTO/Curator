@@ -33,6 +33,7 @@ export LC_ALL=C
 SNES_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 source "$SNES_DIR/lib/snes.sh"
 source "$SNES_DIR/lib/progress.sh"
+source "$SNES_DIR/lib/scanrun.sh"
 
 OUT=list; DEPTH=()
 INPUTS=()
@@ -76,52 +77,59 @@ files() {
     done
 }
 
-# one ROM -> a ROW line (same fields as --tsv)
-rom_row() {   # rom_row <path> <inner> <size> <crc>
-    local f="$1" inner="$2" size="$3" crc="$4" data="$TMP/rom" dcrc dsize status game="" rname="" hit="" layout="" chip=""
-    snes_read "$f" "$inner" > "$TMP/rom" 2>/dev/null
-    [ "$(stat -c %s "$TMP/rom")" -eq "$size" ] || { printf 'ERR\037%s\n' "Couldn't read ${inner:-the file} in $f"; return; }
-    dcrc="$crc"; dsize="$size"
-    if [ "$(snes_copier "$size")" -eq 1 ]; then
-        tail -c +513 "$TMP/rom" > "$TMP/data"; data="$TMP/data"
-        dcrc="$(snes_crc "$data")"; dsize=$(( size - 512 ))
+# what a file holds (lib/scanrun.sh runs this for each file, several at
+# once, and keeps it for files that don't change): for each ROM,
+# R<US>inner<US>size<US>crc<US>data crc<US>data size<US>layout<US>chip
+scan_file() {
+    local f="$1" n=0 inner size crc rom="$TMP/rom.${SCAN_W:-0}" data dcrc dsize layout chip k v
+    while IFS=$'\x1f' read -r inner size crc; do
+        [ -n "$size" ] || continue
+        n=$((n + 1))
+        snes_read "$f" "$inner" > "$rom" 2>/dev/null
+        [ "$(stat -c %s "$rom")" -eq "$size" ] || { printf 'E\037%s\n' "Couldn't read ${inner:-the file} in $f"; continue; }
+        data="$rom"; dcrc="$crc"; dsize="$size"; layout=""; chip=""
+        if [ "$(snes_copier "$size")" -eq 1 ]; then
+            tail -c +513 "$rom" > "$rom.data"; data="$rom.data"
+            dcrc="$(snes_crc "$data")"; dsize=$(( size - 512 ))
+        fi
+        local -A H=()
+        while IFS='=' read -r k v; do H[$k]="$v"; done < <(snes_header "$data")
+        if [ "${H[FOUND]}" = 1 ]; then
+            layout="${H[LAYOUT]}"
+            case "${H[CHIP]}" in "ROM"|"ROM + RAM"|"ROM + RAM + battery") ;; *) chip="${H[CHIP]#ROM + }" ;; esac
+        fi
+        printf 'R\037%s\037%s\037%s\037%s\037%s\037%s\037%s\n' "$inner" "$size" "$crc" "$dcrc" "$dsize" "$layout" "$chip"
+    done < <(snes_entries "$f" 2>/dev/null)
+    rm -f "$rom" "$rom.data"
+    if [ "$n" -eq 0 ]; then
+        case "${f,,}" in
+            *.7z) snes_7z > /dev/null || printf 'E\037%s\n' "Can't read $f: install 7z (p7zip) to read .7z archives" ;;
+            *.zip) ;;   # an archive of something else
+            *) printf 'E\037%s\n' "Can't read $f" ;;
+        esac
     fi
-    local -A H=()
-    while IFS='=' read -r k v; do H[$k]="$v"; done < <(snes_header "$data")
-    if [ "${H[FOUND]}" = 1 ]; then
-        layout="${H[LAYOUT]}"
-        case "${H[CHIP]}" in "ROM"|"ROM + RAM"|"ROM + RAM + battery") ;; *) chip="${H[CHIP]#ROM + }" ;; esac
-    fi
-    status=unknown
+}
+SCAN_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/curator/nintendo-snes/scan.cache"
+SCAN_TAG="snes 1 $(cat "$SNES_DIR/snes-scan.sh" "$SNES_DIR/lib/snes.sh" "$SNES_DIR/lib/scanrun.sh" | cksum)"
+
+# each ROM matched against the No-Intro list -> a ROW line (same fields as --tsv)
+mapfile -d '' -t ALL < <(files)
+FILES=()
+for f in "${ALL[@]+"${ALL[@]}"}"; do
+    if [[ "$f" == "ERROR: "* ]]; then printf 'ERR\037%s\n' "${f#ERROR: }"; else FILES+=("$f"); fi
+done > "$TMP/rows"
+scan_read "$TMP/raw" "${FILES[@]+"${FILES[@]}"}"
+while IFS=$'\x1f' read -r f kind inner size crc dcrc dsize layout chip; do
+    [ "$kind" = E ] && { printf 'ERR\037%s\n' "$inner"; continue; }
+    status=unknown; game=""; rname=""; hit=""
     if [ -n "${DAT[$crc:$size]:-}" ]; then
         hit="${DAT[$crc:$size]}"; status=verified
     elif [ "$dsize" -ne "$size" ] && [ -n "${DAT[$dcrc:$dsize]:-}" ]; then
         hit="${DAT[$dcrc:$dsize]}"; status="copier header"
     fi
-    [ -n "$hit" ] && IFS=$'\t' read -r game rname _ <<< "$hit"
+    [ -n "$hit" ] && { game="${hit%%$'\t'*}"; rname="${hit#*$'\t'}"; rname="${rname%%$'\t'*}"; }
     printf 'ROW\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\n' "$f" "$inner" "$size" "$crc" "$dcrc" "$layout" "$chip" "$status" "$game" "$rname"
-}
-
-mapfile -d '' -t ALL < <(files)
-NALL=${#ALL[@]}; I=0
-for f in "${ALL[@]+"${ALL[@]}"}"; do
-    I=$((I + 1)); progress "$I" "$NALL" "reading" "$(basename "$f")"
-    if [[ "$f" == "ERROR: "* ]]; then printf 'ERR\037%s\n' "${f#ERROR: }"; continue; fi
-    n=0
-    while IFS=$'\x1f' read -r inner size crc; do
-        [ -n "$size" ] || continue
-        n=$((n + 1))
-        rom_row "$f" "$inner" "$size" "$crc"
-    done < <(snes_entries "$f" 2>/dev/null)
-    if [ "$n" -eq 0 ]; then
-        case "${f,,}" in
-            *.7z) snes_7z > /dev/null || printf 'ERR\037%s\n' "Can't read $f: install 7z (p7zip) to read .7z archives" ;;
-            *.zip) ;;   # an archive of something else
-            *) printf 'ERR\037%s\n' "Can't read $f" ;;
-        esac
-    fi
-done > "$TMP/rows"
-progress_done
+done < "$TMP/raw" >> "$TMP/rows"
 
 if [ "$OUT" = tsv ]; then
     awk -F'\037' '$1 == "ROW" { sub(/^ROW\037/, ""); gsub(/\037/, "\t"); print } $1 == "ERR" { print "ERROR\t" $2 }' "$TMP/rows"
@@ -131,7 +139,6 @@ fi
 # by game: the data crc
 declare -A GNAME=() GFILES=() GBEST=() GLAY=() GCHIP=() GN=()
 declare -a ORDER=()
-rank() { case "$1" in verified) echo 3 ;; "copier header") echo 2 ;; *) echo 1 ;; esac; }
 while IFS=$'\x1f' read -r kind f inner size crc dcrc layout chip status game rname; do
     if [ "$kind" = ERR ]; then
         if [ "$OUT" = curator ]; then printf 'ERROR\t%s\n' "$f"; else echo "! $f"; fi
@@ -140,16 +147,16 @@ while IFS=$'\x1f' read -r kind f inner size crc dcrc layout chip status game rna
     id="snes-$dcrc"
     if [ -z "${GN[$id]:-}" ]; then
         ORDER+=("$id"); GN[$id]=0; GBEST[$id]=0
-        stem="$(basename "${inner:-$f}")"; GNAME[$id]="${stem%.*}"
+        stem="${inner:-$f}"; stem="${stem##*/}"; GNAME[$id]="${stem%.*}"
     fi
     GN[$id]=$(( GN[$id] + 1 ))
     [ -n "$game" ] && GNAME[$id]="$game"
-    r="$(rank "$status")"
+    case "$status" in verified) r=3 ;; "copier header") r=2 ;; *) r=1 ;; esac
     [ "$r" -gt "${GBEST[$id]}" ] && GBEST[$id]="$r"
     [ -n "$layout" ] && GLAY[$id]="$layout"
     [ -n "$chip" ] && GCHIP[$id]="$chip"
     what="$status"
-    [ -n "$rname" ] && [ "${rname%.*}" != "$(basename "${inner:-$f}" | sed 's/\.[^.]*$//')" ] && what+=" (No-Intro name: $rname)"
+    [ -n "$rname" ] && base="${inner:-$f}" && base="${base##*/}" && [ "${rname%.*}" != "${base%.*}" ] && what+=" (No-Intro name: $rname)"
     [ "$status" = unknown ] && [ "$HAVE_DAT" -eq 0 ] && what="not verified (no No-Intro list: snes-dat.sh update)"
     detail="${layout:-no cartridge header found}${chip:+, $chip}"
     GFILES[$id]+="$r"$'\t'"$f"$'\t'"$what; $detail${inner:+; in the archive: $inner}"$'\n'
@@ -170,10 +177,18 @@ for id in "${ORDER[@]+"${ORDER[@]}"}"; do
     [ "${GN[$id]}" -gt 1 ] && s+=", ${GN[$id]} copies"
     if [ "$OUT" = curator ]; then
         printf 'GROUP\t%s\t%s\t%s%s\n' "$id" "${GNAME[$id]}" "$s" "${GTITLE[${GNAME[$id]}]:+$'\t'${GTITLE[${GNAME[$id]}]}}"
-        while IFS=$'\t' read -r _ f fs; do [ -n "$f" ] && printf 'FILE\t%s\t%s\t%s\n' "$id" "$f" "$fs"; done < <(printf '%s' "${GFILES[$id]}" | sort -t$'\t' -k1,1nr -s)
+        if [ "${GN[$id]}" -gt 1 ]; then   # best copy first
+            while IFS=$'\t' read -r _ f fs; do [ -n "$f" ] && printf 'FILE\t%s\t%s\t%s\n' "$id" "$f" "$fs"; done < <(printf '%s' "${GFILES[$id]}" | sort -t$'\t' -k1,1nr -s)
+        else
+            l="${GFILES[$id]%$'\n'}"; l="${l#*$'\t'}"; f="${l%%$'\t'*}"; fs="${l#*$'\t'}"; printf 'FILE\t%s\t%s\t%s\n' "$id" "$f" "$fs"
+        fi
     else
         printf '%s  [%s]\n' "${GNAME[$id]}" "$s"
-        while IFS=$'\t' read -r _ f fs; do [ -n "$f" ] && printf '    %s  (%s)\n' "$f" "$fs"; done < <(printf '%s' "${GFILES[$id]}" | sort -t$'\t' -k1,1nr -s)
+        if [ "${GN[$id]}" -gt 1 ]; then   # best copy first
+            while IFS=$'\t' read -r _ f fs; do [ -n "$f" ] && printf '    %s  (%s)\n' "$f" "$fs"; done < <(printf '%s' "${GFILES[$id]}" | sort -t$'\t' -k1,1nr -s)
+        else
+            l="${GFILES[$id]%$'\n'}"; l="${l#*$'\t'}"; f="${l%%$'\t'*}"; fs="${l#*$'\t'}"; printf '    %s  (%s)\n' "$f" "$fs"
+        fi
     fi
 done
 [ "$HAVE_DAT" -eq 1 ] || [ "$OUT" = curator ] || echo "(No No-Intro list installed: run snes-dat.sh update to verify games.)"

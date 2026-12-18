@@ -69,6 +69,109 @@ rs_dat_match() {
         print "match\t" $3 }' <<< "$line"
 }
 
+# rs_parallel <what> <rows> <function> <counter>... - runs <function> <row>
+# for each "key<US>row" line of <rows>, several at once (curator_jobs). Rows
+# sharing a key run in the same worker, one after the other: rows that
+# could write the same file share a key, so two workers never race for a
+# name. The named counters, which <function> adds to, are added up from
+# every worker afterwards. Output comes as the rows finish.
+rs_parallel() {
+    local _what="$1" _rows="$2" _fn="$3"; shift 3
+    local -a _pids=() _vals=()
+    local -A _slot=()
+    local _d _j _t _i=0 _w _l _k _v
+    _t=$(wc -l < "$_rows"); [ "$_t" -gt 0 ] || return 0
+    _j=$(curator_jobs); [ "$_j" -gt "$_t" ] && _j=$_t
+    _d=$(mktemp -d)
+    while IFS= read -r _l; do
+        _k="${_l%%$'\x1f'*}"
+        [ -n "${_slot[$_k]+x}" ] || { _slot[$_k]=$(( _i % _j )); _i=$((_i + 1)); }
+        printf '%s\n' "${_l#*$'\x1f'}" >> "$_d/in.${_slot[$_k]}"
+    done < "$_rows"
+    for ((_w = 0; _w < _j; _w++)); do
+        [ -f "$_d/in.$_w" ] || continue
+        (
+            for _v; do printf -v "$_v" 0; done
+            _c=0
+            while IFS= read -r _l <&3; do
+                "$_fn" "$_l"
+                _c=$((_c + 1)); _k="${_l%%$'\x1f'*}"; printf '%s\t%s\n' "$_c" "${_k##*/}" > "$_d/n.$_w"
+            done 3< "$_d/in.$_w"
+            for _v; do printf '%s\n' "${!_v}"; done > "$_d/s.$_w"
+        ) < /dev/null &
+        _pids+=($!)
+    done
+    progress_wait "$_d" "$_t" "$_what" "${_pids[@]}"
+    progress_done
+    for _w in "$_d"/s.*; do
+        [ -f "$_w" ] || continue
+        mapfile -t _vals < "$_w"
+        _i=0
+        for _v; do printf -v "$_v" '%s' $(( ${!_v} + ${_vals[_i]:-0} )); _i=$((_i + 1)); done
+    done
+    rm -rf "$_d"
+}
+
+# rs_compress_one <row> - Compress for one ROM (romset_compress's settings)
+rs_compress_one() {
+    local f inner size crc dcrc fmt x status game rname dir src name zip why tmp got extra
+    IFS=$'\x1f' read -r f inner size crc dcrc fmt x status game rname <<< "$1"
+    [ "$f" = ERROR ] && { echo "! $inner"; rc=1; return; }
+    dir="$(dirname "$f")"
+    # the ROM's name in the zip: No-Intro's for a verified dump
+    if [ "$status" = verified ] && [ -n "$rname" ]; then name="${rname//\//-}"
+    elif [ -n "$inner" ]; then name="$(basename "$inner")"; else name="$(basename "$f")"; fi
+    why=""
+    if [ -n "$inner" ]; then
+        case "${f,,}" in *.zip) ;; *) echo "  skip (only zips): $(basename "$f")"; skipped=$((skipped + 1)); return ;; esac
+        [ "${count[$f]}" -eq 1 ] || { echo "  skip (holds ${count[$f]} ROMs): $(basename "$f")"; skipped=$((skipped + 1)); return; }
+        extra="$(unzip -Z1 "$f" 2>/dev/null | grep -v '/$' | grep -vxF -- "$inner" | paste -sd, | sed 's/,/, /g')"
+        [ "$(perl "$ROMZIP" info "$f" 2>/dev/null)" = "$style" ] || why="not a $(rs_style_label "$style")"
+        [ -n "$extra" ] && why="${why:+$why; }holds $extra"
+        [ "$inner" = "$name" ] || why="${why:+$why; }the ROM inside is \"$inner\""
+        if [ -z "$why" ]; then same=$((same + 1)); return; fi
+    fi
+    zip="$dir/${name%.*}.zip"
+    if [ -n "$inner" ] && [ "$zip" != "$f" ] && [ -e "$zip" ]; then zip="$f"; fi   # keep its name if the new one is taken
+    if [ -z "$inner" ] && [ -e "$zip" ]; then echo "  skip (\"$(basename "$zip")\" exists): $(basename "$f")"; skipped=$((skipped + 1)); return; fi
+    if [ "$dry" -eq 1 ]; then
+        if [ -n "$inner" ]; then echo "  would rezip: $(basename "$f")$([ "$zip" != "$f" ] && echo " -> $(basename "$zip")") ($why)"
+        else echo "  would zip: $(basename "$f") -> $(basename "$zip") ($(rs_style_label "$style"))"; fi
+        n=$((n + 1)); return
+    fi
+    tmp="$(mktemp -d "$dir/.curator-zip.XXXXXX")" || { rc=1; return; }
+    if [ -n "$inner" ]; then
+        unzip -q -o "$f" -d "$tmp/x" 2>/dev/null
+        src="$tmp/x/$inner"
+        [ -f "$src" ] && [ "$(rs_crc "$src")" = "$crc" ] || { echo "  $(basename "$f"): the ROM didn't unpack right: left alone" >&2; rm -rf "$tmp"; rc=1; return; }
+        mv -- "$src" "$tmp/$name"
+    else
+        cp -p -- "$f" "$tmp/$name" || { rm -rf "$tmp"; rc=1; return; }
+    fi
+    if [ "$style" = torrentzip ]; then perl "$ROMZIP" torrentzip "$tmp/new.zip" "$tmp/$name"
+    else perl "$ROMZIP" zip "${style#zip }" "$tmp/new.zip" "$tmp/$name"; fi || { echo "  couldn't zip $(basename "$f")" >&2; rm -rf "$tmp"; rc=1; return; }
+    unzip -p "$tmp/new.zip" > "$tmp/back" 2>/dev/null
+    got="$(rs_crc "$tmp/back")"
+    [ "$got" = "$crc" ] || { echo "  $(basename "$f"): the new zip doesn't read back the same: left alone" >&2; rm -rf "$tmp"; rc=1; return; }
+    # a No-Intro dump: the ROM in the zip must be the list's, every checksum and its name
+    local dm="" dmwhy=""
+    if [ "$status" = verified ]; then
+        IFS=$'\t' read -r dm dmwhy <<< "$(rs_dat_match "$tmp/back" "$name")"
+        [ "$dm" = match ] || { echo "  $(basename "$f"): the ROM in the new zip doesn't match No-Intro (${dmwhy:-$dm}): left alone" >&2; rm -rf "$tmp"; rc=1; return; }
+    fi
+    touch -r "$f" "$tmp/new.zip"
+    if [ "$zip" = "$f" ]; then mv -f -- "$tmp/new.zip" "$zip"
+    else   # the old file goes only once the new zip is in place (mv -n doesn't overwrite; then it stays here)
+        mv -n -- "$tmp/new.zip" "$zip" && [ ! -e "$tmp/new.zip" ] || { echo "  \"$(basename "$zip")\" appeared meanwhile: left $(basename "$f") alone" >&2; rm -rf "$tmp"; rc=1; return; }
+        rm -f -- "$f"
+    fi
+    rm -rf "$tmp"
+    local note=""; [ "$dm" = match ] && note="; the ROM matches No-Intro: SHA-1 ${dmwhy:0:12}..."
+    if [ -n "$inner" ]; then echo "  rezipped: $(basename "$f")$([ "$zip" != "$f" ] && echo " -> $(basename "$zip")") (was: $why$note)"
+    else echo "  zipped: $(basename "$f") -> $(basename "$zip") ($(rs_style_label "$style")$note)"; fi
+    n=$((n + 1))
+}
+
 # romset_compress [-n] [--level <1-9>] <file-or-folder>...
 # Makes each ROM's zip the one No-Intro sets have: a TorrentZip holding just
 # the ROM, named as No-Intro names it (for a verified dump; others keep
@@ -105,64 +208,46 @@ romset_compress() {
     "$RS_SCAN" --tsv "$@" > "$rows"
     declare -A count=()
     while IFS=$'\x1f' read -r f inner _; do [ -n "$inner" ] && [ "$f" != ERROR ] && count[$f]=$(( ${count[$f]:-0} + 1 )); done < <(tr '\t' '\037' < "$rows")
-    local pi=0 pt; pt="$(wc -l < "$rows")"
+    # the zip each ROM becomes: rows that could make the same one share a worker
+    local key
     while IFS=$'\x1f' read -r f inner size crc dcrc fmt x status game rname; do
-        pi=$((pi + 1)); progress "$pi" "$pt" "$([ "$dry" -eq 1 ] && echo looking at || echo zipping)" "$(basename "$f")"
-        [ "$f" = ERROR ] && { echo "! $inner"; rc=1; continue; }
-        dir="$(dirname "$f")"
-        # the ROM's name in the zip: No-Intro's for a verified dump
         if [ "$status" = verified ] && [ -n "$rname" ]; then name="${rname//\//-}"
-        elif [ -n "$inner" ]; then name="$(basename "$inner")"; else name="$(basename "$f")"; fi
-        why=""
-        if [ -n "$inner" ]; then
-            case "${f,,}" in *.zip) ;; *) echo "  skip (only zips): $(basename "$f")"; skipped=$((skipped + 1)); continue ;; esac
-            [ "${count[$f]}" -eq 1 ] || { echo "  skip (holds ${count[$f]} ROMs): $(basename "$f")"; skipped=$((skipped + 1)); continue; }
-            extra="$(unzip -Z1 "$f" 2>/dev/null | grep -v '/$' | grep -vxF -- "$inner" | paste -sd, | sed 's/,/, /g')"
-            [ "$(perl "$ROMZIP" info "$f" 2>/dev/null)" = "$style" ] || why="not a $(rs_style_label "$style")"
-            [ -n "$extra" ] && why="${why:+$why; }holds $extra"
-            [ "$inner" = "$name" ] || why="${why:+$why; }the ROM inside is \"$inner\""
-            if [ -z "$why" ]; then same=$((same + 1)); continue; fi
-        fi
-        zip="$dir/${name%.*}.zip"
-        if [ -n "$inner" ] && [ "$zip" != "$f" ] && [ -e "$zip" ]; then zip="$f"; fi   # keep its name if the new one is taken
-        if [ -z "$inner" ] && [ -e "$zip" ]; then echo "  skip (\"$(basename "$zip")\" exists): $(basename "$f")"; skipped=$((skipped + 1)); continue; fi
-        if [ "$dry" -eq 1 ]; then
-            if [ -n "$inner" ]; then echo "  would rezip: $(basename "$f")$([ "$zip" != "$f" ] && echo " -> $(basename "$zip")") ($why)"
-            else echo "  would zip: $(basename "$f") -> $(basename "$zip") ($(rs_style_label "$style"))"; fi
-            n=$((n + 1)); continue
-        fi
-        tmp="$(mktemp -d "$dir/.curator-zip.XXXXXX")" || { rc=1; continue; }
-        if [ -n "$inner" ]; then
-            unzip -q -o "$f" -d "$tmp/x" 2>/dev/null
-            src="$tmp/x/$inner"
-            [ -f "$src" ] && [ "$(rs_crc "$src")" = "$crc" ] || { echo "  $(basename "$f"): the ROM didn't unpack right: left alone" >&2; rm -rf "$tmp"; rc=1; continue; }
-            mv -- "$src" "$tmp/$name"
-        else
-            cp -p -- "$f" "$tmp/$name" || { rm -rf "$tmp"; rc=1; continue; }
-        fi
-        if [ "$style" = torrentzip ]; then perl "$ROMZIP" torrentzip "$tmp/new.zip" "$tmp/$name"
-        else perl "$ROMZIP" zip "${style#zip }" "$tmp/new.zip" "$tmp/$name"; fi || { echo "  couldn't zip $(basename "$f")" >&2; rm -rf "$tmp"; rc=1; continue; }
-        unzip -p "$tmp/new.zip" > "$tmp/back" 2>/dev/null
-        got="$(rs_crc "$tmp/back")"
-        [ "$got" = "$crc" ] || { echo "  $(basename "$f"): the new zip doesn't read back the same: left alone" >&2; rm -rf "$tmp"; rc=1; continue; }
-        # a No-Intro dump: the ROM in the zip must be the list's, every checksum and its name
-        local dm="" dmwhy=""
-        if [ "$status" = verified ]; then
-            IFS=$'\t' read -r dm dmwhy <<< "$(rs_dat_match "$tmp/back" "$name")"
-            [ "$dm" = match ] || { echo "  $(basename "$f"): the ROM in the new zip doesn't match No-Intro (${dmwhy:-$dm}): left alone" >&2; rm -rf "$tmp"; rc=1; continue; }
-        fi
-        touch -r "$f" "$tmp/new.zip"
-        if [ "$zip" = "$f" ]; then mv -f -- "$tmp/new.zip" "$zip"
-        else mv -n -- "$tmp/new.zip" "$zip" && [ -f "$zip" ] && rm -f -- "$f"; fi
-        rm -rf "$tmp"
-        local note=""; [ "$dm" = match ] && note="; the ROM matches No-Intro: SHA-1 ${dmwhy:0:12}..."
-        if [ -n "$inner" ]; then echo "  rezipped: $(basename "$f")$([ "$zip" != "$f" ] && echo " -> $(basename "$zip")") (was: $why$note)"
-        else echo "  zipped: $(basename "$f") -> $(basename "$zip") ($(rs_style_label "$style")$note)"; fi
-        n=$((n + 1))
-    done < <(tr '\t' '\037' < "$rows")
-    rm -f "$rows"; progress_done
+        elif [ -n "$inner" ]; then name="${inner##*/}"; else name="${f##*/}"; fi
+        key="${f%/*}/${name%.*}"; printf '%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\n' "${key,,}" "$f" "$inner" "$size" "$crc" "$dcrc" "$fmt" "$x" "$status" "$game" "$rname"
+    done < <(tr '\t' '\037' < "$rows") > "$rows.k"
+    rs_parallel "$([ "$dry" -eq 1 ] && echo looking at || echo zipping)" "$rows.k" rs_compress_one n same skipped rc
+    [ "$rc" -eq 0 ] || rc=1
+    rm -f "$rows" "$rows.k"
     echo "$([ "$dry" -eq 1 ] && echo "Would zip" || echo "Zipped") $n; $same already as No-Intro sets have them; skipped $skipped."
     return "$rc"
+}
+
+# rs_check_one <row> - the zip check for one ROM (romset_check's counters)
+rs_check_one() {
+    local f inner size crc dcrc fmt x status game rname m why rom
+    local -a issues=()
+    IFS=$'\x1f' read -r f inner size crc dcrc fmt x status game rname <<< "$1"
+    [ "$f" = ERROR ] && { echo "  ! $inner"; return; }
+    issues=()
+    if [ -n "$inner" ]; then
+        case "${f,,}" in *.zip) ;; *) echo "  to fix:   $(basename "$f") (a .7z: Compress takes only zips)"; fix=$((fix + 1)); return ;; esac
+        [ "${count[$f]}" -eq 1 ] || { echo "  to fix:   $(basename "$f") (holds ${count[$f]} ROMs)"; fix=$((fix + 1)); return; }
+        rm -rf "$tmp/x.$BASHPID"; unzip -q -o "$f" -d "$tmp/x.$BASHPID" 2>/dev/null; rom="$tmp/x.$BASHPID/$inner"
+        [ "$(perl "$ROMZIP" info "$f" 2>/dev/null)" = torrentzip ] || issues+=("not a TorrentZip")
+        local extra; extra="$(unzip -Z1 "$f" 2>/dev/null | grep -v '/$' | grep -vxF -- "$inner" | paste -sd, | sed 's/,/, /g')"
+        [ -n "$extra" ] && issues+=("holds $extra")
+    else
+        rom="$f"; issues+=("loose")
+    fi
+    IFS=$'\t' read -r m why <<< "$(rs_dat_match "$rom")"
+    if [ "$m" = match ] && [ -n "$inner" ] && [ "$inner" != "$rname" ]; then issues+=("the ROM inside is \"$inner\", No-Intro's name is \"$rname\""); fi
+    case "$m" in
+        match)
+            if [ "${#issues[@]}" -eq 0 ]; then echo "  ok:       $(basename "$f") (TorrentZip; the ROM matches No-Intro: size, CRC32, MD5, SHA-1 ${why:0:12}...)"; ok=$((ok + 1))
+            else echo "  to fix:   $(basename "$f") ($(IFS=';'; echo "${issues[*]}" | sed 's/;/; /g'); the ROM matches No-Intro)"; fix=$((fix + 1)); fi ;;
+        mismatch) echo "  mismatch: $(basename "$f") ($why)"; bad=$((bad + 1)) ;;
+        *)        echo "  unknown:  $(basename "$f") (not in the No-Intro list$([ "${#issues[@]}" -gt 0 ] && echo "; ${issues[*]}"))"; unk=$((unk + 1)) ;;
+    esac
 }
 
 # romset_check <file-or-folder>... - how each zip and loose ROM stands
@@ -180,34 +265,33 @@ romset_check() {
     "$RS_SCAN" --tsv "$@" > "$rows"
     declare -A count=()
     while IFS=$'\x1f' read -r f inner _; do [ -n "$inner" ] && [ "$f" != ERROR ] && count[$f]=$(( ${count[$f]:-0} + 1 )); done < <(tr '\t' '\037' < "$rows")
-    local pi=0 pt; pt="$(wc -l < "$rows")"
-    while IFS=$'\x1f' read -r f inner size crc dcrc fmt x status game rname; do
-        pi=$((pi + 1)); progress "$pi" "$pt" "checking" "$(basename "$f")"
-        [ "$f" = ERROR ] && { echo "  ! $inner"; continue; }
-        issues=()
-        if [ -n "$inner" ]; then
-            case "${f,,}" in *.zip) ;; *) echo "  to fix:   $(basename "$f") (a .7z: Compress takes only zips)"; fix=$((fix + 1)); continue ;; esac
-            [ "${count[$f]}" -eq 1 ] || { echo "  to fix:   $(basename "$f") (holds ${count[$f]} ROMs)"; fix=$((fix + 1)); continue; }
-            rm -rf "$tmp/x"; unzip -q -o "$f" -d "$tmp/x" 2>/dev/null; rom="$tmp/x/$inner"
-            [ "$(perl "$ROMZIP" info "$f" 2>/dev/null)" = torrentzip ] || issues+=("not a TorrentZip")
-            local extra; extra="$(unzip -Z1 "$f" 2>/dev/null | grep -v '/$' | grep -vxF -- "$inner" | paste -sd, | sed 's/,/, /g')"
-            [ -n "$extra" ] && issues+=("holds $extra")
-        else
-            rom="$f"; issues+=("loose")
-        fi
-        IFS=$'\t' read -r m why <<< "$(rs_dat_match "$rom")"
-        if [ "$m" = match ] && [ -n "$inner" ] && [ "$inner" != "$rname" ]; then issues+=("the ROM inside is \"$inner\", No-Intro's name is \"$rname\""); fi
-        case "$m" in
-            match)
-                if [ "${#issues[@]}" -eq 0 ]; then echo "  ok:       $(basename "$f") (TorrentZip; the ROM matches No-Intro: size, CRC32, MD5, SHA-1 ${why:0:12}...)"; ok=$((ok + 1))
-                else echo "  to fix:   $(basename "$f") ($(IFS=';'; echo "${issues[*]}" | sed 's/;/; /g'); the ROM matches No-Intro)"; fix=$((fix + 1)); fi ;;
-            mismatch) echo "  mismatch: $(basename "$f") ($why)"; bad=$((bad + 1)) ;;
-            *)        echo "  unknown:  $(basename "$f") (not in the No-Intro list$([ "${#issues[@]}" -gt 0 ] && echo "; ${issues[*]}"))"; unk=$((unk + 1)) ;;
-        esac
-    done < <(tr '\t' '\037' < "$rows")
-    rm -rf "$rows" "$tmp"; progress_done
+    tr '\t' '\037' < "$rows" | awk '{ print NR "\037" $0 }' > "$rows.k"
+    rs_parallel checking "$rows.k" rs_check_one ok fix bad unk
+    rm -rf "$rows" "$rows.k" "$tmp"
     echo "$ok as a clean No-Intro set has them, $fix to fix (Compress), $bad not matching No-Intro, $unk not in No-Intro."
     [ "$bad" -eq 0 ]
+}
+
+# rs_decompress_one <row> - Decompress for one zip (romset_decompress's settings)
+rs_decompress_one() {
+    local f inner size crc rest dir out tmp extra
+    IFS=$'\x1f' read -r f inner size crc rest <<< "$1"
+    [ "$f" = ERROR ] && { echo "! $inner"; rc=1; return; }
+    [ -n "$inner" ] || return
+    case "${f,,}" in *.zip) ;; *) echo "  skip (only zips): $(basename "$f")"; skipped=$((skipped + 1)); return ;; esac
+    [ "${count[$f]}" -eq 1 ] || { echo "  skip (holds ${count[$f]} ROMs): $(basename "$f")"; skipped=$((skipped + 1)); return; }
+    dir="$(dirname "$f")"; out="$dir/$(basename "$inner")"
+    if [ -e "$out" ]; then echo "  skip (\"$(basename "$out")\" exists): $(basename "$f")"; skipped=$((skipped + 1)); return; fi
+    extra="$(unzip -Z1 "$f" 2>/dev/null | grep -v '/$' | grep -vxF -- "$inner" | paste -sd, | sed 's/,/, /g')"
+    if [ "$dry" -eq 1 ]; then echo "  would unzip: $(basename "$f") -> $(basename "$out")${extra:+ (leaving out: $extra)}"; n=$((n + 1)); return; fi
+    tmp="$(mktemp -d "$dir/.curator-unzip.XXXXXX")" || { rc=1; return; }
+    unzip -q -o "$f" -d "$tmp" 2>/dev/null
+    if [ ! -f "$tmp/$inner" ] || [ "$(rs_crc "$tmp/$inner")" != "$crc" ]; then
+        echo "  $(basename "$f"): the ROM didn't unpack right: kept the zip" >&2; rm -rf "$tmp"; rc=1; return
+    fi
+    mv -n -- "$tmp/$inner" "$out" && [ ! -e "$tmp/$inner" ] || { echo "  couldn't write $out" >&2; rm -rf "$tmp"; rc=1; return; }
+    rm -rf "$tmp"; touch -r "$f" "$out"; rm -f -- "$f"
+    echo "  unzipped: $(basename "$f") -> $(basename "$out")${extra:+ (left out: $extra)}"; n=$((n + 1))
 }
 
 # romset_decompress [-n] <file-or-folder>...
@@ -224,27 +308,14 @@ romset_decompress() {
     "$RS_SCAN" --tsv "$@" > "$rows"
     declare -A count=()
     while IFS=$'\x1f' read -r f inner _; do [ -n "$inner" ] && [ "$f" != ERROR ] && count[$f]=$(( ${count[$f]:-0} + 1 )); done < <(tr '\t' '\037' < "$rows")
-    local pi=0 pt; pt="$(wc -l < "$rows")"
-    while IFS=$'\x1f' read -r f inner size crc rest; do
-        pi=$((pi + 1)); progress "$pi" "$pt" "$([ "$dry" -eq 1 ] && echo looking at || echo unzipping)" "$(basename "$f")"
-        [ "$f" = ERROR ] && { echo "! $inner"; rc=1; continue; }
-        [ -n "$inner" ] || continue
-        case "${f,,}" in *.zip) ;; *) echo "  skip (only zips): $(basename "$f")"; skipped=$((skipped + 1)); continue ;; esac
-        [ "${count[$f]}" -eq 1 ] || { echo "  skip (holds ${count[$f]} ROMs): $(basename "$f")"; skipped=$((skipped + 1)); continue; }
-        dir="$(dirname "$f")"; out="$dir/$(basename "$inner")"
-        if [ -e "$out" ]; then echo "  skip (\"$(basename "$out")\" exists): $(basename "$f")"; skipped=$((skipped + 1)); continue; fi
-        extra="$(unzip -Z1 "$f" 2>/dev/null | grep -v '/$' | grep -vxF -- "$inner" | paste -sd, | sed 's/,/, /g')"
-        if [ "$dry" -eq 1 ]; then echo "  would unzip: $(basename "$f") -> $(basename "$out")${extra:+ (leaving out: $extra)}"; n=$((n + 1)); continue; fi
-        tmp="$(mktemp -d "$dir/.curator-unzip.XXXXXX")" || { rc=1; continue; }
-        unzip -q -o "$f" -d "$tmp" 2>/dev/null
-        if [ ! -f "$tmp/$inner" ] || [ "$(rs_crc "$tmp/$inner")" != "$crc" ]; then
-            echo "  $(basename "$f"): the ROM didn't unpack right: kept the zip" >&2; rm -rf "$tmp"; rc=1; continue
-        fi
-        mv -n -- "$tmp/$inner" "$out" && [ -f "$out" ] || { echo "  couldn't write $out" >&2; rm -rf "$tmp"; rc=1; continue; }
-        rm -rf "$tmp"; touch -r "$f" "$out"; rm -f -- "$f"
-        echo "  unzipped: $(basename "$f") -> $(basename "$out")${extra:+ (left out: $extra)}"; n=$((n + 1))
-    done < <(tr '\t' '\037' < "$rows")
-    rm -f "$rows"; progress_done
+    # the ROM each zip becomes: zips holding the same name share a worker
+    local key
+    while IFS=$'\x1f' read -r f inner rest; do
+        key="${f%/*}/${inner##*/}"; printf '%s\037%s\037%s\037%s\n' "${key,,}" "$f" "$inner" "$rest"
+    done < <(tr '\t' '\037' < "$rows") > "$rows.k"
+    rs_parallel "$([ "$dry" -eq 1 ] && echo looking at || echo unzipping)" "$rows.k" rs_decompress_one n skipped rc
+    [ "$rc" -eq 0 ] || rc=1
+    rm -f "$rows" "$rows.k"
     echo "$([ "$dry" -eq 1 ] && echo "Would unzip" || echo "Unzipped") $n zip(s); skipped $skipped."
     return "$rc"
 }

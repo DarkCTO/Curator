@@ -100,6 +100,8 @@ menus show it as a progress bar (`tui_run_gauge`, `tui_gauge_wait` in
 scrolls above it (`tui_status_start`/`tui_status_stop`). The NES and SNES
 tools do this in `lib/progress.sh`. Without the variable, on a terminal
 whose output goes elsewhere, it's one line on stderr that updates in place.
+Tools that run several workers take their number from `CURATOR_JOBS`
+(default: the number of CPUs).
 
 **Frontends**: emulator front ends set up from your library, starting with
 ES-DE (`tools/es-de`): it installs ES-DE, gives it one entry per game made
