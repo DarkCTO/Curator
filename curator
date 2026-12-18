@@ -131,6 +131,7 @@ games_scan() {
     G_GEN=$((G_GEN + 1))
     TUI_BACKTITLE="Curator > Games"
     local -a tools=(); local pid k=0
+    local -A GF=()   # the files of each tool's game
     mapfile -t tools < <(discover_game_tools)
     for line in "${tools[@]+"${tools[@]}"}"; do
         IFS=$'\t' read -r dir tname <<< "$line"
@@ -146,7 +147,7 @@ games_scan() {
                     local sum="${c%%$'\t'*}" title=""
                     [[ "$c" == *$'\t'* ]] && title="${c#*$'\t'}"
                     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${title:-$b}" "$dir" "$tname" "$a" "$b" "$sum" "$title" >> "$tmp/groups" ;;
-                FILE)  printf '%s\t%s\t%s\n' "$dir" "$a" "$b" >> "$tmp/files" ;;
+                FILE)  GF["$dir"$'\t'"$a"]+="$b"$'\n' ;;
                 ERROR) G_ERRORS+=("$tname: $a") ;;
             esac
         done < "$tmp/$dir"
@@ -154,7 +155,7 @@ games_scan() {
     if [ -f "$tmp/groups" ]; then
         while IFS=$'\t' read -r _ dir tname a b c title; do
             G_TOOL[n]="$dir"; G_TNAME[n]="$tname"; G_ID[n]="$a"; G_NAME[n]="$b"; G_SUM[n]="$c"; G_TITLE[n]="$title"
-            G_FILES[n]="$(awk -F'\t' -v d="$dir" -v g="$a" '$1 == d && $2 == g { print $3 }' "$tmp/files")"
+            G_FILES[n]="${GF["$dir"$'\t'"$a"]:-}"; G_FILES[n]="${G_FILES[n]%$'\n'}"
             n=$((n + 1))
         done < <(sort -f -t$'\t' -k1,1 -k5,5 "$tmp/groups")
     fi
@@ -251,14 +252,19 @@ Curator > Frontends > ES-DE > Emulators sets up its default one."
 }
 
 # game_label <i> - a game's line in the lists
-game_label() { printf '%s  (%s)' "${G_NAME[$1]}" "$(sed 's/, [0-9]* files\{0,1\}$//' <<< "${G_SUM[$1]}")"; }
+# (in LABEL: no subshell, as Games builds thousands of them)
+game_label() {
+    local s="${G_SUM[$1]}"
+    [[ "$s" =~ ^(.*),\ [0-9]+\ files?$ ]] && s="${BASH_REMATCH[1]}"
+    LABEL="${G_NAME[$1]}  ($s)"
+}
 
 # family_screen <i>... - the versions of one game (regions, revisions):
 # pick one for its menu (Play...)
 family_screen() {
     local gen="$G_GEN" choice i
     local -a idx=("$@") items=()
-    for i in "${idx[@]}"; do items+=("$((i + 1))" "$(game_label "$i")"); done
+    for i in "${idx[@]}"; do game_label "$i"; items+=("$((i + 1))" "$LABEL"); done
     while true; do
         TUI_BACKTITLE="Curator > Games"
         choice="$(tui_menu "${G_TITLE[${idx[0]}]}" "[${G_TNAME[${idx[0]}]}] ${#idx[@]} versions of this game (No-Intro's Parent/Clone list links them). Pick one to play it, or for its files." "${items[@]}")" || return
@@ -277,6 +283,7 @@ games_menu() {
     games_scan
     while true; do
         TUI_BACKTITLE="Curator > Games"
+        tui_info "Listing ${#G_ID[@]} games..."
         # versions sharing a title (same tool) are one line
         local -A fam=() famn=()
         for (( i = 0; i < ${#G_ID[@]}; i++ )); do
@@ -290,10 +297,10 @@ games_menu() {
             if [ -n "${G_TITLE[i]}" ] && [ "${famn[$k]}" -ge 2 ]; then
                 [ -n "${shown[$k]:-}" ] && continue
                 shown[$k]=1
-                local regions=""; for j in ${fam[$k]}; do regions+="${regions:+, }$(sed -n 's/^[^(]*(\([^)]*\)).*/\1/p' <<< "${G_NAME[j]}")"; done
+                local regions="" r; for j in ${fam[$k]}; do r=""; [[ "${G_NAME[j]}" =~ ^[^\(]*\(([^\)]*)\) ]] && r="${BASH_REMATCH[1]}"; regions+="${regions:+, }$r"; done
                 items+=("t$i" "[${G_TNAME[i]}] ${G_TITLE[i]}  (${famn[$k]} versions: $regions)")
             else
-                items+=("$((i + 1))" "[${G_TNAME[i]}] $(game_label "$i")")
+                game_label "$i"; items+=("$((i + 1))" "[${G_TNAME[i]}] $LABEL")
             fi
             n=$((n + 1))
         done
