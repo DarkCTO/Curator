@@ -38,6 +38,7 @@ mkrom "$S/Hero no Bouken (Japan).$EXT" 64
 mkrom "$S/Hero (Europe).$EXT" 64
 mkrom "$S/Solo (USA).$EXT" 64
 mkrom "$S/Homebrew.$EXT" 32
+mkrom "$S/Odd (World) (Aftermarket) (Unl).$EXT" 16
 for i in $(seq 1 110); do head -c 64 /dev/urandom > "$S/filler$i"; done
 
 # the No-Intro list: the games, and fillers (a list needs over 100 ROMs)
@@ -47,6 +48,9 @@ for i in $(seq 1 110); do head -c 64 /dev/urandom > "$S/filler$i"; done
         f="$S/$g.$EXT"
         printf 'game (\n\tname "%s"\n\tregion "x"\n\trom ( name "%s.%s" size %s crc %s md5 %s sha1 %s )\n)\n' "$g" "$g" "$EXT" "$(stat -c %s "$f")" "$(crc "$f")" "$(md5 "$f")" "$(sha "$f")"
     done
+    # libretro's DAT gives some games a name without their tags
+    f="$S/Odd (World) (Aftermarket) (Unl).$EXT"
+    printf 'game (\n\tname "Odd (World)"\n\tregion "World"\n\trom ( name "Odd (World) (Aftermarket) (Unl).%s" size %s crc %s md5 %s sha1 %s )\n)\n' "$EXT" "$(stat -c %s "$f")" "$(crc "$f")" "$(md5 "$f")" "$(sha "$f")"
     for i in $(seq 1 110); do f="$S/filler$i"
         printf 'game (\n\tname "Filler %s (USA)"\n\tregion "USA"\n\trom ( name "Filler %s (USA).%s" size 64 crc %s md5 %s sha1 %s )\n)\n' "$i" "$i" "$EXT" "$(crc "$f")" "$(md5 "$f")" "$(sha "$f")"; done
 } > "$W/test.dat"
@@ -260,6 +264,9 @@ check "list: tags and counts" grep -qx "Pirate"$'\t'"1" "$W/fl" && grep -qx "Pro
 check "list: older revisions (Quest (Europe), its Rev 1, Tool v1.0)" grep -qx "@rev"$'\t'"3" "$W/fl"
 bash "$T/$P-filter.sh" -n --tag Pirate --latest "$F" > "$W/f0" 2>&1
 check "dry run: says what, moves nothing" has "$W/f0" "would filter: Thing (USA) (Pirate).$EXT (Pirate)" && [ ! -e "$F/filtered" ]
+O="$W/odd"; mkdir -p "$O"; cp "$S/Odd (World) (Aftermarket) (Unl).$EXT" "$O/odd.$EXT"
+bash "$T/$P-filter.sh" -n --tag Unl "$O" > "$W/fo" 2>&1
+check "tags come from No-Intro's full name, not the DAT's short game name" has "$W/fo" "would filter: odd.$EXT (Unl)"
 check "dry run: the older revision, and which is kept" has "$W/f0" "would filter: Grouped/Quest (Europe) (Rev 1).$EXT (older revision (Rev 2 kept))"
 check "v1.10 is newer than v1.0" has "$W/f0" "would filter: Tool (Japan) (v1.0).$EXT (older revision (v1.10 kept))"
 bash "$T/$P-filter.sh" --tag Pirate --latest "$F" > "$W/f1" 2>&1

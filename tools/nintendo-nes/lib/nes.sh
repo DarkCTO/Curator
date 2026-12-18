@@ -124,11 +124,16 @@ nes_mapper_name() {
 
 # nes_dat_index - (re)builds the index from the DAT: one line per ROM,
 #   crc<TAB>size<TAB>sha1<TAB>md5<TAB>game name<TAB>rom name<TAB>region
+# The game name is the rom name without its extension: No-Intro's full
+# name, the one its Parent/Clone list uses. The DAT's own game name
+# (libretro's copy) often drops tags: "2A03 Puritans (World)" for
+# "2A03 Puritans (World) (Aftermarket) (Unl)", which hid them from Filter.
+# NES_INDEX.format holds the index format; an older index is rebuilt.
+NES_INDEX_FORMAT=2
 nes_dat_index() {
     [ -s "$NES_DAT" ] || return 1
     awk '
         /^game \(/ { g = ""; r = "" }
-        /^\tname "/ { g = $0; sub(/^\tname "/, "", g); sub(/"$/, "", g) }
         /^\tregion "/ { r = $0; sub(/^\tregion "/, "", r); sub(/"$/, "", r) }
         /^\trom \(/ {
             n = $0; sub(/.*rom \( name "/, "", n); sub(/" size .*/, "", n)
@@ -136,11 +141,13 @@ nes_dat_index() {
             c = $0; sub(/.* crc /, "", c); sub(/ .*/, "", c)
             m = $0; if (sub(/.* md5 /, "", m)) sub(/ .*/, "", m); else m = ""
             h = $0; if (sub(/.* sha1 /, "", h)) sub(/ .*/, "", h); else h = ""
+            g = n; sub(/\.[^.]*$/, "", g)
             printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", tolower(c), s, tolower(h), tolower(m), g, n, r
-        }' "$NES_DAT" | LC_ALL=C sort -u > "$NES_INDEX.part" && mv "$NES_INDEX.part" "$NES_INDEX"
+        }' "$NES_DAT" | LC_ALL=C sort -u > "$NES_INDEX.part" && mv "$NES_INDEX.part" "$NES_INDEX" \
+        && echo "$NES_INDEX_FORMAT" > "$NES_INDEX.format"
 }
 
-nes_dat_ready() { [ -s "$NES_INDEX" ] || { [ -s "$NES_DAT" ] && nes_dat_index; }; }
+nes_dat_ready() { { [ -s "$NES_INDEX" ] && [ "$(cat "$NES_INDEX.format" 2>/dev/null)" = "$NES_INDEX_FORMAT" ]; } || { [ -s "$NES_DAT" ] && nes_dat_index; }; }
 
 # nes_dat_auto - gets the newest list before verifying (nes-dat.sh
 # update --auto: at most every 10 minutes, only downloaded when it changed;
