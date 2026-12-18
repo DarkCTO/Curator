@@ -134,8 +134,19 @@ if [ "$OUT" = tsv ]; then
     progress_done; exit 0
 fi
 
+# filtered <path> - in a folder named "filtered" below the folder scanned
+# (moved there by a filter: front ends leave it out; Curator lists it)
+filtered() {
+    local in r
+    for in in "${INPUTS[@]}"; do
+        in="${in%/}"
+        case "$1" in "$in"/*) r="${1#"$in"/}"; [[ "/$r" == */filtered/* ]]; return ;; esac
+    done
+    [[ "$1" == */filtered/* ]]
+}
+
 # by game: the data crc
-declare -A GNAME=() GFILES=() GBEST=() GMAP=() GFMT=() GN=()
+declare -A GFILT=() GNAME=() GFILES=() GBEST=() GMAP=() GFMT=() GN=()
 declare -a ORDER=()
 declare -A MNAME=()
 while IFS=$'\x1f' read -r kind f inner size crc dcrc fmt mapper status game rname; do
@@ -152,12 +163,14 @@ while IFS=$'\x1f' read -r kind f inner size crc dcrc fmt mapper status game rnam
     [ -n "$game" ] && GNAME[$id]="$game"
     case "$status" in verified) r=4 ;; "header differs") r=3 ;; "no header") r=2 ;; *) r=1 ;; esac
     [ "$r" -gt "${GBEST[$id]}" ] && GBEST[$id]="$r"
+    filt=0; filtered "$f" && { filt=1; GFILT[$id]=$(( ${GFILT[$id]:-0} + 1 )); r=0; }   # listed after the others
     [ -n "$mapper" ] && GMAP[$id]="$mapper"
     GFMT[$id]="$fmt"
     what="$status"
     [ -n "$rname" ] && base="${inner:-$f}" && [ "$rname" != "${base##*/}" ] && what+=" (No-Intro name: $rname)"
     [ "$status" = unknown ] && [ "$HAVE_DAT" -eq 0 ] && what="not verified (no No-Intro list: nes-dat.sh update)"
     detail="$fmt"; [ -n "$mapper" ] && detail+=", mapper $mapper"
+    [ "$filt" -eq 1 ] && what="filtered out; $what"
     GFILES[$id]+="$r"$'\t'"$f"$'\t'"$what; $detail${inner:+; in the archive: $inner}"$'\n'
 done < "$TMP/rows"
 
@@ -178,6 +191,7 @@ for id in "${ORDER[@]+"${ORDER[@]}"}"; do
     fi
     [ -z "$m" ] && s+=", ${GFMT[$id]}"
     [ "${GN[$id]}" -gt 1 ] && s+=", ${GN[$id]} copies"
+    [ "${GFILT[$id]:-0}" -eq "${GN[$id]}" ] && s+=", filtered out"
     if [ "$OUT" = curator ]; then
         printf 'GROUP\t%s\t%s\t%s%s\n' "$id" "${GNAME[$id]}" "$s" "${GTITLE[${GNAME[$id]}]:+$'\t'${GTITLE[${GNAME[$id]}]}}"
         if [ "${GN[$id]}" -gt 1 ]; then   # best copy first

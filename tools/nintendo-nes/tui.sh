@@ -48,11 +48,15 @@ COMPRESS_SH="$NES_DIR/nes-compress.sh"
 DECOMPRESS_SH="$NES_DIR/nes-decompress.sh"
 GROUP_SH="$NES_DIR/nes-group.sh"
 UNGROUP_SH="$NES_DIR/nes-ungroup.sh"
+FILTER_SH="$NES_DIR/nes-filter.sh"
+UNFILTER_SH="$NES_DIR/nes-unfilter.sh"
 DAT_SH="$NES_DIR/nes-dat.sh"
 LOG_DIR="$NES_DIR/logs"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/curator"
 CONF="$CONF_DIR/nintendo-nes.conf"
 GAMES_DIR=""
+FILTER_TAGS=""      # the tags last ticked in Filter, "|"-separated ("-": none)
+FILTER_LATEST=""    # 1: keep only the latest revision; 0: don't ("": never chosen)
 LIB_CHANGED=0
 
 load_settings() {
@@ -60,10 +64,21 @@ load_settings() {
     [ -f "$CONF" ] || return 0
     local key value
     while IFS='=' read -r key value; do
-        case "$key" in GAMES_DIR) GAMES_DIR="$value" ;; esac
+        case "$key" in
+            GAMES_DIR) GAMES_DIR="$value" ;;
+            FILTER_TAGS) FILTER_TAGS="$value" ;;
+            FILTER_LATEST) FILTER_LATEST="$value" ;;
+        esac
     done < "$CONF"
 }
-save_settings() { mkdir -p "$CONF_DIR"; printf 'GAMES_DIR=%s\n' "$GAMES_DIR" > "$CONF"; }
+save_settings() {
+    mkdir -p "$CONF_DIR"
+    {
+        printf 'GAMES_DIR=%s\n' "$GAMES_DIR"
+        [ -z "$FILTER_TAGS" ] || printf 'FILTER_TAGS=%s\n' "$FILTER_TAGS"
+        [ -z "$FILTER_LATEST" ] || printf 'FILTER_LATEST=%s\n' "$FILTER_LATEST"
+    } > "$CONF"
+}
 # system_subdir <folder> <system> - the system's own folder inside a main
 # ROM folder: a subfolder named after its ES-DE system (<name> in ES-DE's
 # es_systems.xml), any case, directly inside or one level down (ROMS/nes,
@@ -152,6 +167,10 @@ game_menu() {   # game_menu <id> <name> <summary> <file>...
                 "zips" "Zip check: TorrentZip? the ROM against No-Intro's checksums"
                 "compress" "Compress: zip it as No-Intro sets have it (TorrentZip)"
                 "decompress" "Decompress: unzip it")
+        local nf=0 nk=0
+        for f in "${files[@]}"; do if [[ "$f" == */filtered/* ]]; then nf=$((nf + 1)); else nk=$((nk + 1)); fi; done
+        [ "$nk" -gt 0 ] && items+=("filter" "Filter it: move it into filtered/, out of the front ends")
+        [ "$nf" -gt 0 ] && items+=("unfilter" "Unfilter it: put it back (it's in filtered/)")
         for f in "${files[@]}"; do items+=("$f" "  $(basename "$f")"); done
         choice="$(tui_menu "$name" "$summary
 $(dat_label)" "${items[@]}")" || return 0
@@ -164,6 +183,23 @@ $(dat_label)" "${items[@]}")" || return 0
                 run_job "Rename" rename "$RENAME_SH" "${files[@]}"
                 LIB_CHANGED=1; return 0 ;;
             zips) show_preview "$name: zip check" "$COMPRESS_SH" --check "${files[@]}" ;;
+            filter|unfilter)
+                need_games_dir || continue
+                local -a sel=()
+                for f in "${files[@]}"; do
+                    if [ "$choice" = filter ]; then [[ "$f" == */filtered/* ]] || sel+=("$f")
+                    else [[ "$f" == */filtered/* ]] && sel+=("$f"); fi
+                done
+                if [ "$choice" = filter ]; then
+                    show_preview "$name: filter preview" "$FILTER_SH" -n --files "$(games_dir)" "${sel[@]}"
+                    tui_yesno "Filter" "Move it into filtered/ as previewed? Unfilter puts it back." "Filter" "Cancel" || continue
+                    run_job "Filter" filter "$FILTER_SH" --files "$(games_dir)" "${sel[@]}"
+                else
+                    show_preview "$name: unfilter preview" "$UNFILTER_SH" -n "$(games_dir)" "${sel[@]}"
+                    tui_yesno "Unfilter" "Put it back as previewed?" "Unfilter" "Cancel" || continue
+                    run_job "Unfilter" unfilter "$UNFILTER_SH" "$(games_dir)" "${sel[@]}"
+                fi
+                LIB_CHANGED=1; return 0 ;;
             compress|decompress)
                 local sh="$COMPRESS_SH"; [ "$choice" = decompress ] && sh="$DECOMPRESS_SH"
                 show_preview "$name: $choice preview" "$sh" -n "${files[@]}"
@@ -176,6 +212,65 @@ $(dat_label)" "${items[@]}")" || return 0
 }
 
 # ---------------------------------------------------------------- screens
+
+# filter_screen - tick the tags (and older revisions) to move into filtered/
+FILTER_FIRST=(Pirate Beta Proto Demo Sample Alpha Promo Kiosk Unl Aftermarket Program "[b]" "[BIOS]")
+FILTER_DEFAULT="Pirate|Beta|Proto|Demo|Sample|Alpha"
+filter_screen() {
+    need_games_dir || return
+    local g tmp sel t c revn on picked
+    local -a items=() args=()
+    local -A CNT=() SEEN=()
+    g="$(games_dir)"; tmp="$(mktemp)"
+    tui_run_gauge "Filter" "Reading the tags in $(tui_tilde "$g")..." "$tmp" "$FILTER_SH" --list "$g"
+    while IFS=$'\t' read -r t c; do [ -n "$t" ] && [[ "$c" =~ ^[0-9]+$ ]] && CNT[$t]="$c"; done < "$tmp"
+    revn="${CNT[@rev]:-0}"; unset 'CNT[@rev]'
+    [ "${#CNT[@]}" -gt 0 ] || [ "$revn" -gt 0 ] || { rm -f "$tmp"; tui_msg "Filter" "No games with tags in $(tui_tilde "$g") (or nothing left to filter)."; return; }
+    picked="${FILTER_TAGS:-$FILTER_DEFAULT}"
+    on() { case "|$picked|" in *"|$1|"*) echo ON ;; *) echo OFF ;; esac; }
+    items+=("@latest" "Older revisions: keep just the latest of each game ($revn file(s))" "$([ "${FILTER_LATEST:-1}" = 1 ] && echo ON || echo OFF)")
+    for t in "${FILTER_FIRST[@]}"; do
+        [ -n "${CNT[$t]:-}" ] || continue
+        items+=("$t" "$(printf '%s file(s)' "${CNT[$t]}")" "$(on "$t")"); SEEN[$t]=1
+    done
+    while IFS=$'\t' read -r c t; do
+        [ -n "${SEEN[$t]:-}" ] && continue
+        items+=("$t" "$(printf '%s file(s)' "$c")" "$(on "$t")")
+    done < <(for t in "${!CNT[@]}"; do printf '%s\t%s\n' "${CNT[$t]}" "$t"; done | sort -t$'\t' -k1,1nr -k2,2)
+    rm -f "$tmp"
+    sel="$(tui_checklist "Filter" "Games whose No-Intro name has a ticked tag go into $(tui_tilde "$g")/filtered/, out of the front ends (Curator still lists them; Unfilter puts them back). Any ticked tag is enough: ticking Japan also takes \"(Japan, USA)\"." "${items[@]}")" || return
+    FILTER_LATEST=0; FILTER_TAGS=""
+    while IFS= read -r t; do
+        [ -n "$t" ] || continue
+        if [ "$t" = @latest ]; then FILTER_LATEST=1; args+=(--latest)
+        else FILTER_TAGS+="${FILTER_TAGS:+|}$t"; args+=(--tag "$t"); fi
+    done <<< "$sel"
+    [ -n "$FILTER_TAGS" ] || FILTER_TAGS="-"
+    save_settings
+    [ "${#args[@]}" -gt 0 ] || { tui_msg "Filter" "Nothing ticked: nothing to filter."; return; }
+    show_preview "Filter preview" "$FILTER_SH" -n "${args[@]}" "$g"
+    tui_yesno "Filter" "Move the files as previewed into $(tui_tilde "$g")/filtered/? Unfilter puts them back." "Filter" "Cancel" || return
+    run_job "Filter" filter "$FILTER_SH" "${args[@]}" "$g"
+}
+
+# unfilter_screen - put filtered games back: all, or those filtered for some reasons
+unfilter_screen() {
+    need_games_dir || return
+    local g tmp sel t c n=0 all=1
+    local -a items=() args=()
+    g="$(games_dir)"; tmp="$(mktemp)"
+    "$UNFILTER_SH" --list "$g" > "$tmp" 2>/dev/null
+    while IFS=$'\t' read -r t c; do [ -n "$t" ] && { items+=("$t" "$c file(s)" ON); n=$((n + 1)); }; done < <(sort -t$'\t' -k2,2nr "$tmp")
+    rm -f "$tmp"
+    [ "$n" -gt 0 ] || { tui_msg "Unfilter" "Nothing is filtered in $(tui_tilde "$g")."; return; }
+    sel="$(tui_checklist "Unfilter" "Put back the games filtered for the ticked reasons (to their place in $(tui_tilde "$g")). A file filtered for two reasons comes back when either is ticked." "${items[@]}")" || return
+    [ -n "$sel" ] || return
+    [ "$(grep -c . <<< "$sel")" -eq "$n" ] || all=0
+    if [ "$all" -eq 0 ]; then while IFS= read -r t; do [ -n "$t" ] && args+=(--tag "$t"); done <<< "$sel"; fi
+    show_preview "Unfilter preview" "$UNFILTER_SH" -n "${args[@]+"${args[@]}"}" "$g"
+    tui_yesno "Unfilter" "Put the files back as previewed?" "Unfilter" "Cancel" || return
+    run_job "Unfilter" unfilter "$UNFILTER_SH" "${args[@]+"${args[@]}"}" "$g"
+}
 
 browse_screen() {
     local g tmp choice i
@@ -237,9 +332,13 @@ Games folder: $(if [ -n "$(games_dir)" ]; then tui_tilde "$(games_dir)"; else ec
             "Zips"       "Check the zips: TorrentZip, and each ROM against No-Intro's checksums" \
             "Decompress" "Unzip every game" \
             "Group"      "Put the regional versions of each game into one folder" \
-            "Ungroup"    "Move them back out of those folders")" || break
+            "Ungroup"    "Move them back out of those folders" \
+            "Filter"     "Move games you don't want (Pirate, Beta, older revisions...) into filtered/" \
+            "Unfilter"   "Put filtered games back")" || break
         case "$choice" in
             Setup)  setup_screen ;;
+            Filter) filter_screen ;;
+            Unfilter) unfilter_screen ;;
             Browse) browse_screen ;;
             Verify)
                 need_games_dir || continue

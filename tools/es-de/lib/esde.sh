@@ -431,3 +431,12 @@ esde_system_commands() {
         /<\/system>/ { if (name == sys && !done) { for (i = 1; i <= n; i++) print lab[i] "\t" cmd[i]; done = 1 } ins = 0 }
     ' "$file"
 }
+
+# esde_filtered <path> <games folder> - the file is filtered out: in a
+# folder named "filtered" below the games folder (a game tool's filter moved
+# it there). Front ends leave it out; Curator still lists it.
+esde_filtered() {
+    local r="${1#"${2%/}"/}"
+    [ "$r" != "$1" ] || r="$1"
+    [[ "/$r" == */filtered/* ]]
+}

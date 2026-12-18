@@ -87,6 +87,38 @@ agree with the No-Intro list in use, since the mirror is a third party.
 `snes-dat.sh pc` gets it, and Group and Ungroup fetch it by themselves
 first (at most every 10 minutes). It's kept next to the No-Intro list.
 
+## Filters
+
+Filter moves the games you don't want out of the way, into `filtered/` in
+the games folder, and Unfilter puts them back: both are menu items, each
+previewed first. No-Intro names carry tags, and the Filter screen lists the
+tags your files have, with how many files have each: tick `Pirate`,
+`Beta`, `Proto`, `Demo`, `Unl`, a region... A file goes when any of its tags
+is ticked. Numbered tags count as one (`Proto` covers "(Proto 2)", `Rev`
+any revision), "(v1.1)" counts as `Version`, and `[...]` tags keep their
+brackets (`[b]`, `[BIOS]`). The name used is No-Intro's for a known dump,
+else the file's.
+
+"Older revisions: keep just the latest" moves the revisions you have a
+newer one of: "(Rev 1)" when "(Rev 2)" of the same game and region is
+there, the first release when a "(Rev 1)" is, "(v1.0)" when "(v1.10)" is.
+Your ticks are remembered (Pirate, Beta, Proto, Demo, Sample, Alpha and
+the latest revision are ticked the first time).
+
+A filtered file keeps its path: `Adventure Island/X.zip` becomes
+`filtered/Adventure Island/X.zip` (a game folder left empty goes; Unfilter
+makes it again). Why each file was filtered is kept in
+`filtered/.curator-filtered.tsv`, so Unfilter can put back just one reason
+(Pirate, older revision, by hand) or all. Nothing is overwritten: a file
+whose place has been taken meanwhile stays in `filtered/`. A game's own
+menu (Browse, or Curator > Games) has Filter it / Unfilter it too.
+
+Front ends leave filtered games out: the ES-DE tool makes no entry for a
+file in a folder named `filtered` below the games folder, and
+`filtered/noload.txt` tells ES-DE itself to skip the folder (where it lists
+a games folder as it is). Curator > Games lists them apart, under
+"Filtered", to put back. Group and Ungroup leave `filtered/` alone.
+
 ## Speed
 
 Files are read several at once (one per CPU; `CURATOR_JOBS=<n>` to
@@ -111,8 +143,10 @@ so nothing is overwritten.
 | `snes-decompress.sh` | Unzips zips holding one ROM (`-n` dry run). |
 | `snes-group.sh` | Puts the versions of each game (No-Intro's Parent/Clone list) into one folder (`-n`, `--all`). |
 | `snes-ungroup.sh` | Moves them back out (`-n`). |
+| `snes-filter.sh` | Moves games into `filtered/` by tag: `snes-filter.sh --tag Pirate --tag Beta --latest ~/ROMS/snes` (`-n` dry run, `--latest` older revisions, `--files` by hand, `--list` the tags there). |
+| `snes-unfilter.sh` | Puts them back: all, `--tag <why>` (a tag, `older revision`, `by hand`), or the given files (`-n`, `--list` the reasons). |
 | `snes-dat.sh` | The No-Intro list: `update` (only downloads a changed list; `--auto` is what the other scripts run first), `status`, `import <file>`, `pc` (the Parent/Clone list). |
-| `tui.sh` | The menu: Setup (games folder, No-Intro list, logs), Browse (games by title; check and rename each), Verify (report for the whole folder), Rename (preview, then rename), Compress, Decompress, Group, Ungroup (each previewed first). Long jobs show how far along they are (a progress bar for previews and Browse, the bottom line of the screen while a job runs: "zipping 120/1000: <file>"). Logs are saved in `tools/nintendo-snes/logs/`. |
+| `tui.sh` | The menu: Setup (games folder, No-Intro list, logs), Browse (games by title; check and rename each), Verify (report for the whole folder), Rename (preview, then rename), Compress, Decompress, Group, Ungroup, Filter, Unfilter (each previewed first). Long jobs show how far along they are (a progress bar for previews and Browse, the bottom line of the screen while a job runs: "zipping 120/1000: <file>"). Logs are saved in `tools/nintendo-snes/logs/`. |
 
 ## In Curator and ES-DE
 

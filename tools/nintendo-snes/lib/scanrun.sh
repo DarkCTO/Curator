@@ -80,14 +80,19 @@ scan_read() {
             case "$line" in R"$US"*|E"$US"*) printf '%s\x1f%s\n' "$f" "$line" ;; esac
         done
     done > "$out"
-    # the cache: what's new, and what's kept (unchanged, or not scanned this time and still there)
+    # the cache: what's new, and what's kept (unchanged, or not scanned this
+    # time and still there); written again only when something changed
+    local -A GONE=()
     if [ "$usecache" -eq 1 ]; then
+        for p in "${!CST[@]}"; do [ -n "${NST[$p]+x}" ] || [ -e "$p" ] || GONE[$p]=1; done
+    fi
+    if [ "$usecache" -eq 1 ] && { [ "$total" -gt 0 ] || [ "${#GONE[@]}" -gt 0 ]; }; then
         mkdir -p "$(dirname "$SCAN_CACHE")" 2>/dev/null
         {
             printf '#%s\n' "${SCAN_TAG:-}"
             for p in "${!CST[@]}"; do
                 [ -n "${NEW[$p]+x}" ] && continue
-                [ -n "${NST[$p]+x}" ] || [ -e "$p" ] || continue
+                [ -z "${GONE[$p]:-}" ] || continue
                 rows="${CROWS[$p]}"
                 while [ -n "$rows" ]; do line="${rows%%"$NL"*}"; rows="${rows#*"$NL"}"; printf '%s\x1f%s\x1f%s\n' "$p" "${CST[$p]}" "$line"; done
             done

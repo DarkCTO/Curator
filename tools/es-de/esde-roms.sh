@@ -239,18 +239,20 @@ for arg in "${ARGS[@]}"; do
     record romsys "$d"
 
     # the games: one entry each
-    declare -A NAME=() FILES=() FSUM=() WANT=() TAKEN=()
+    declare -A NAME=() FILES=() FSUM=() WANT=() TAKEN=() FILTERED=()
     ORDER=()
     while IFS=$'\t' read -r kind a b c; do
         case "$kind" in
             GROUP) ORDER+=("$a"); NAME[$a]="$(sed -E 's/ \[[0-9A-Fa-f]{16}\]$//' <<< "$b")" ;;
-            FILE)  FILES[$a]+="$b"$'\n'; FSUM[$b]="$c" ;;
+            FILE)  esde_filtered "$b" "$src" && { FILTERED[$a]=1; continue; }   # filtered out: not for front ends
+                   FILES[$a]+="$b"$'\n'; FSUM[$b]="$c" ;;
         esac
     done < "$scan"
     rm -f "$scan"
     index="$(mktemp)"
-    added=0; updated=0; nobase=0
+    added=0; updated=0; nobase=0; nfilt=0
     for id in "${ORDER[@]}"; do
+        [ -z "${FILES[$id]:-}" ] && [ -n "${FILTERED[$id]:-}" ] && { nfilt=$((nfilt + 1)); continue; }
         mapfile -t files < <(printf '%s' "${FILES[$id]}")
         bases=(); prim=""
         for f in "${files[@]}"; do esde_is_base "${FSUM[$f]}" && bases+=("$f"); done
@@ -335,7 +337,7 @@ for arg in "${ARGS[@]}"; do
     else
         remove_override "$sys"
     fi
-    echo "  $mode mode: ${#ORDER[@]} game(s): $added added, $updated updated, $removed removed$([ "$nobase" -eq 0 ] || echo ", $nobase without a base game not listed")"
+    echo "  $mode mode: ${#ORDER[@]} game(s): $added added, $updated updated, $removed removed$([ "$nobase" -eq 0 ] || echo ", $nobase without a base game not listed")$([ "$nfilt" -eq 0 ] || echo ", $nfilt filtered out")"
 done
 
 current="$(esde_setting_get "$SETTINGS" ROMDirectory 2>/dev/null || true)"

@@ -250,6 +250,48 @@ check "a changed file is read again" grep -q "home3.$EXT"$'\t'".*verified"$'\t'"
 rm "$X/home4.$EXT"; "$T/$P-scan.sh" --tsv "$X" > "$W/sc5" 2>/dev/null
 check "a removed file is gone from the scan and the cache" not grep -q "home4.$EXT" "$W/sc5" && not grep -q "home4.$EXT" "$XDG_CACHE_HOME/curator/nintendo-$P/scan.cache"
 
+echo "== filter / unfilter"
+F="$W/filt"; mkdir -p "$F/Grouped"
+mkrom "$F/Thing (USA) (Pirate).$EXT" 8; mkrom "$F/Thing (USA).$EXT" 8
+mkrom "$F/Quest (Europe).$EXT" 8; mkrom "$F/Grouped/Quest (Europe) (Rev 1).$EXT" 8; mkrom "$F/Quest (Europe) (Rev 2).$EXT" 8
+mkrom "$F/Quest (USA).$EXT" 8; mkrom "$F/Space (World) (Proto 2).$EXT" 8; mkrom "$F/Tool (Japan) (v1.0).$EXT" 8; mkrom "$F/Tool (Japan) (v1.10).$EXT" 8
+bash "$T/$P-filter.sh" --list "$F" > "$W/fl" 2>&1
+check "list: tags and counts" grep -qx "Pirate"$'\t'"1" "$W/fl" && grep -qx "Proto"$'\t'"1" "$W/fl" && grep -qx "Rev"$'\t'"2" "$W/fl" && grep -qx "Europe"$'\t'"3" "$W/fl"
+check "list: older revisions (Quest (Europe), its Rev 1, Tool v1.0)" grep -qx "@rev"$'\t'"3" "$W/fl"
+bash "$T/$P-filter.sh" -n --tag Pirate --latest "$F" > "$W/f0" 2>&1
+check "dry run: says what, moves nothing" has "$W/f0" "would filter: Thing (USA) (Pirate).$EXT (Pirate)" && [ ! -e "$F/filtered" ]
+check "dry run: the older revision, and which is kept" has "$W/f0" "would filter: Grouped/Quest (Europe) (Rev 1).$EXT (older revision (Rev 2 kept))"
+check "v1.10 is newer than v1.0" has "$W/f0" "would filter: Tool (Japan) (v1.0).$EXT (older revision (v1.10 kept))"
+bash "$T/$P-filter.sh" --tag Pirate --latest "$F" > "$W/f1" 2>&1
+check "filter: 4 moved" has "$W/f1" "Filtered 4 file(s) into filtered/"
+check "the path is kept: filtered/Grouped/..." [ -f "$F/filtered/Grouped/Quest (Europe) (Rev 1).$EXT" ] && [ -f "$F/filtered/Thing (USA) (Pirate).$EXT" ]
+check "the game folder it left empty is gone" [ ! -e "$F/Grouped" ]
+check "the rest stays: latest revision, other regions, untagged" [ -f "$F/Quest (Europe) (Rev 2).$EXT" ] && [ -f "$F/Quest (USA).$EXT" ] && [ -f "$F/Thing (USA).$EXT" ] && [ -f "$F/Space (World) (Proto 2).$EXT" ]
+check "why each was filtered is kept" [ "$(wc -l < "$F/filtered/.curator-filtered.tsv")" -eq 4 ] && grep -q "^Thing (USA) (Pirate).$EXT"$'\t'"Pirate"$'\t' "$F/filtered/.curator-filtered.tsv"
+check "ES-DE is told to skip the folder (noload.txt)" [ -f "$F/filtered/noload.txt" ]
+"$T/$P-scan.sh" --curator "$F" > "$W/fc" 2>/dev/null
+check "the scan marks filtered files" grep -q "^FILE.*filtered/Thing (USA) (Pirate).$EXT"$'\t'"filtered out; " "$W/fc"
+check "and games with only filtered files" grep -q "^GROUP.*Thing (USA) (Pirate).*filtered out" "$W/fc"
+bash "$T/$P-filter.sh" --tag Pirate --latest "$F" > "$W/f2" 2>&1
+check "filtering again: filtered files aren't looked at" has "$W/f2" "Filtered 0 file(s)"
+bash "$T/$P-filter.sh" --files "$F" "$F/Space (World) (Proto 2).$EXT" > "$W/f3" 2>&1
+check "by hand" [ -f "$F/filtered/Space (World) (Proto 2).$EXT" ] && grep -q "by hand" "$F/filtered/.curator-filtered.tsv"
+bash "$T/$P-unfilter.sh" --list "$F" > "$W/ul" 2>&1
+check "unfilter list: the reasons" grep -qx "Pirate"$'\t'"1" "$W/ul" && grep -qx "older revision"$'\t'"3" "$W/ul" && grep -qx "by hand"$'\t'"1" "$W/ul"
+bash "$T/$P-ungroup.sh" "$F" > /dev/null 2>&1
+check "ungroup leaves filtered/ alone" [ -f "$F/filtered/Thing (USA) (Pirate).$EXT" ] && [ -f "$F/filtered/Grouped/Quest (Europe) (Rev 1).$EXT" ]
+bash "$T/$P-unfilter.sh" --tag Pirate "$F" > "$W/u3" 2>&1
+check "unfilter one reason: just that" [ -f "$F/Thing (USA) (Pirate).$EXT" ] && [ -f "$F/filtered/Tool (Japan) (v1.0).$EXT" ]
+check "its line is gone from the record" not grep -q "^Thing" "$F/filtered/.curator-filtered.tsv"
+mkrom "$F/Tool (Japan) (v1.0).$EXT" 8   # its place taken meanwhile
+bash "$T/$P-unfilter.sh" -n "$F" > "$W/u4" 2>&1
+check "unfilter dry run moves nothing" [ -f "$F/filtered/Space (World) (Proto 2).$EXT" ] && has "$W/u4" "would put back: Grouped/Quest (Europe) (Rev 1).$EXT"
+bash "$T/$P-unfilter.sh" "$F" > "$W/u5" 2>&1
+check "unfilter all: back where they were (folder made again)" [ -f "$F/Grouped/Quest (Europe) (Rev 1).$EXT" ] && [ -f "$F/Quest (Europe).$EXT" ] && [ -f "$F/Space (World) (Proto 2).$EXT" ]
+check "a taken place: skipped, kept in filtered/" has "$W/u5" "skip (\"Tool (Japan) (v1.0).$EXT\" exists)" && [ -f "$F/filtered/Tool (Japan) (v1.0).$EXT" ]
+rm "$F/Tool (Japan) (v1.0).$EXT"; bash "$T/$P-unfilter.sh" "$F" > "$W/u6" 2>&1
+check "the last one back: filtered/ removed, record and noload.txt too" [ -f "$F/Tool (Japan) (v1.0).$EXT" ] && [ ! -e "$F/filtered" ] && has "$W/u6" "removed filtered/"
+
 echo
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

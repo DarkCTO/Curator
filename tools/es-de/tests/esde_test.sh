@@ -205,6 +205,14 @@ check "single-file games: one link per game, named by the game alone" [ "$(readl
 check "single-file games: the tool's first (best) file is the one linked" not has "$W/o" "a.nes"
 check "single-file games: ':' made safe, extension kept" [ -L "$W/roms8/nesx/Game B - Part 2.zip" ]
 check "single-file games: two games with one name: (2)" [ "$(readlink "$W/roms8/nesx/Game A (USA) (2).nes")" = "$NG/c.nes" ]
+# filtered out by a game tool (a folder named "filtered"): no entry; a game with an unfiltered copy keeps it
+mkdir -p "$NG/filtered/sub"; : > "$NG/filtered/d.nes"; : > "$NG/filtered/sub/e.nes"; : > "$NG/e2.nes"
+printf 'GROUP\tnes-0000000d\tGame D (USA) (Pirate)\tunknown dump, filtered out\nFILE\tnes-0000000d\t%s\tfiltered out; unknown\n' "$NG/filtered/d.nes" >> "$W/nscan"
+printf 'GROUP\tnes-0000000e\tGame E (USA)\tunknown dump\nFILE\tnes-0000000e\t%s\tfiltered out; unknown\nFILE\tnes-0000000e\t%s\tunknown\n' "$NG/filtered/sub/e.nes" "$NG/e2.nes" >> "$W/nscan"
+"$T/esde-roms.sh" -H "$H" -r "$W/roms8" --from "$W/nscan" nesx="$NG" > "$W/o" 2>&1
+check "filtered games get no entry" [ ! -e "$W/roms8/nesx/Game D (USA) (Pirate).nes" ] && has "$W/o" "1 filtered out"
+check "a game's unfiltered copy is linked, not its filtered one" [ "$(readlink "$W/roms8/nesx/Game E (USA).nes")" = "$NG/e2.nes" ]
+check "esde_filtered: below the games folder only" esde_filtered "$NG/filtered/d.nes" "$NG" && not esde_filtered "$NG/a.nes" "$NG" && not esde_filtered "/x/filtered/g/a.nes" "/x/filtered/g"
 
 # a system no Curator tool handles: its folder is linked as is
 GB="$W/games-gba"; mkdir -p "$GB"; : > "$GB/Some Game (USA).gba"

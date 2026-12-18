@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# nes-filter.sh - moves games you don't want out of the way, into filtered/.
+#
+# Usage: nes-filter.sh [-n] [--tag <tag>]... [--latest] <games folder>
+#        nes-filter.sh [-n] --files <games folder> <file>...
+#        nes-filter.sh --list <games folder>
+#
+# No-Intro names carry tags: "(Pirate)", "(Beta)", "(Proto 2)", "(Rev 1)",
+# "(USA, Europe)", "(Virtual Console)"... The files of games with any of the
+# given tags go into <games folder>/filtered/, keeping their path, and
+# --latest also moves older revisions of a game you have a newer one of
+# ("(Rev 1)" when "(Rev 2)" is there, same name and region; "(v1.0)" when
+# "(v1.1)" is). The name used is No-Intro's for a known dump, else the file's.
+# --files: those files, by hand. --list: the tags in the folder and how many
+# files have each. Curator still lists filtered games; front ends leave
+# them out. Nothing is overwritten; nes-unfilter.sh puts them back.
+#
+#   -n           dry run: say what would be moved
+#   --tag <tag>  a tag ("Proto" stands for "Proto 1", "Proto 2"...; "Rev"
+#                for any revision); give it again for more
+#   --latest     keep only the latest revision of each game
+set -uo pipefail
+export LC_ALL=C
+NES_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+source "$NES_DIR/lib/nes.sh"
+source "$NES_DIR/lib/romset.sh"
+[ $# -gt 0 ] && [ "$1" != -h ] && [ "$1" != --help ] || { sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 1; }
+nes_dat_auto
+romset_filter "$@"

@@ -91,6 +91,14 @@ its game ids start with `<system>/`. Play needs a tool with
 `# curator-tool-player: yes` (the ES-DE tool), whose `tui.sh` handles
 `--play [--list] [--emulator <label|n>] [-n] <system> [--tool <tui.sh>] <file>...`.
 
+Filtered games: a game tool's filter moves games the user doesn't want
+(by No-Intro tag: Pirate, Beta, older revisions...) into a folder named
+`filtered` in its games folder. A file in a folder named `filtered` below
+the games folder is filtered out: Curator lists such games apart, under
+Games > Filtered, so they can be put back, and front ends leave them out
+(the ES-DE tool makes no entry for them; `filtered/noload.txt` makes ES-DE
+skip the folder where it lists a games folder as it is).
+
 Progress: long jobs say how far along they are ("reading 120/1000"). Curator
 and the tool menus set `CURATOR_PROGRESS` to a file. A job writes its latest
 progress there as one line, `n<TAB>total<TAB>what<TAB>item`, by writing a

@@ -51,7 +51,9 @@ ES-DE lists every file in its system folder, but updates and DLC can't be
 started on their own. So `~/ROMs/switch` isn't your games folder or a link
 to it: it's a folder Curator fills with one entry per game (games with no
 base game aren't listed), from a scan by the system's Curator tool. Your
-games folder, its layout and its files are only ever read.
+games folder, its layout and its files are only ever read. Games a tool
+filtered out (files in a folder named `filtered` below the games folder,
+see the NES tool's Filters) get no entry and no gamelist line.
 
 - **Merge mode** (default): each entry is a small launcher,
   `Mario Kart 8 Deluxe [0100152000022000].sh`. Starting it from ES-DE

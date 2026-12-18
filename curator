@@ -125,9 +125,9 @@ discover_game_tools() {
 # G_GEN counts the scans (screens holding indexes notice a rescan).
 G_GEN=0
 games_scan() {
-    local tmp dir tname kind a b c line n=0
+    local tmp dir tname kind a b c line n=0 f r
     tmp="$(mktemp -d)"
-    G_TOOL=(); G_TNAME=(); G_ID=(); G_NAME=(); G_SUM=(); G_TITLE=(); G_FILES=(); G_ERRORS=()
+    G_TOOL=(); G_TNAME=(); G_ID=(); G_NAME=(); G_SUM=(); G_TITLE=(); G_FILES=(); G_FILTERED=(); G_ERRORS=()
     G_GEN=$((G_GEN + 1))
     TUI_BACKTITLE="Curator > Games"
     local -a tools=(); local pid k=0 pn pt pwhat pitem pct intro
@@ -166,6 +166,15 @@ games_scan() {
         while IFS=$'\t' read -r _ dir tname a b c title; do
             G_TOOL[n]="$dir"; G_TNAME[n]="$tname"; G_ID[n]="$a"; G_NAME[n]="$b"; G_SUM[n]="$c"; G_TITLE[n]="$title"
             G_FILES[n]="${GF["$dir"$'\t'"$a"]:-}"; G_FILES[n]="${G_FILES[n]%$'\n'}"
+            # filtered out: every file in a folder named "filtered" (a tool's filter moved them there)
+            G_FILTERED[n]=0
+            if [[ "${G_FILES[n]}" == */filtered/* ]]; then
+                G_FILTERED[n]=1; r="${G_FILES[n]}"$'\n'
+                while [ -n "$r" ]; do
+                    f="${r%%$'\n'*}"; r="${r#*$'\n'}"
+                    f="${f#"${GAMES_DIR%/}"/}"; [[ -z "$f" || "/$f" == */filtered/* ]] || { G_FILTERED[n]=0; break; }
+                done
+            fi
             n=$((n + 1))
         done < <(sort -f -t$'\t' -k1,1 -k5,5 "$tmp/groups")
     fi
@@ -283,6 +292,24 @@ family_screen() {
     done
 }
 
+# filtered_screen - the games a filter moved into "filtered" folders: pick
+# one for its menu (Unfilter puts it back; its tool's Unfilter does many)
+filtered_screen() {
+    local gen="$G_GEN" choice i
+    local -a items=()
+    for (( i = 0; i < ${#G_ID[@]}; i++ )); do
+        [ "${G_FILTERED[i]}" = 1 ] || continue
+        game_label "$i"; items+=("$((i + 1))" "[${G_TNAME[i]}] $LABEL")
+    done
+    [ "${#items[@]}" -gt 0 ] || return
+    while true; do
+        TUI_BACKTITLE="Curator > Games > Filtered"
+        choice="$(tui_menu "Filtered" "$(( ${#items[@]} / 2 )) game(s) filtered out: front ends leave them out. Pick one to put it back (Unfilter in its menu), or use the tool's Unfilter for many at once." "${items[@]}")" || return
+        game_screen $(( choice - 1 ))
+        [ "$G_GEN" = "$gen" ] || return   # rescanned: the list changed
+    done
+}
+
 games_menu() {
     local choice i k n
     if [ -z "$(discover_game_tools)" ]; then
@@ -298,12 +325,13 @@ games_menu() {
         # versions sharing a title (same tool) are one line
         local -A fam=() famn=()
         for (( i = 0; i < ${#G_ID[@]}; i++ )); do
-            [ -n "${G_TITLE[i]}" ] || continue
+            [ -n "${G_TITLE[i]}" ] && [ "${G_FILTERED[i]}" = 0 ] || continue
             k="${G_TOOL[i]}"$'\t'"${G_TITLE[i]}"; fam[$k]+="$i "; famn[$k]=$(( ${famn[$k]:-0} + 1 ))
         done
         local -a items=("folder" "Folder: $(tui_tilde "$GAMES_DIR") (change; also in Setup)" "rescan" "Scan again")
-        local -A shown=(); n=0
+        local -A shown=(); n=0; local nfilt=0
         for (( i = 0; i < ${#G_ID[@]}; i++ )); do
+            [ "${G_FILTERED[i]}" = 1 ] && { nfilt=$((nfilt + 1)); continue; }   # under "Filtered"
             k="${G_TOOL[i]}"$'\t'"${G_TITLE[i]}"
             if [ -n "${G_TITLE[i]}" ] && [ "${famn[$k]}" -ge 2 ]; then
                 [ -n "${shown[$k]:-}" ] && continue
@@ -315,6 +343,7 @@ games_menu() {
             fi
             n=$((n + 1))
         done
+        [ "$nfilt" -eq 0 ] || items+=("filtered" "Filtered: $nfilt game(s) a filter moved out of the front ends (to put back)")
         [ "${#G_ERRORS[@]}" -eq 0 ] || items+=("problems" "${#G_ERRORS[@]} file(s) couldn't be read")
         tui_gauge_close
         choice="$(tui_menu "Games" "$n game(s) in your library, from every tool (versions of a game, such as its regions, are listed together). Pick one to play it, or for its files and what you can do with them." "${items[@]}")" || return
@@ -322,6 +351,7 @@ games_menu() {
             folder)   games_set_dir && games_scan ;;
             rescan)   games_scan ;;
             problems) tui_msg "Unreadable files" "$(printf '%s\n' "${G_ERRORS[@]}")" ;;
+            filtered) filtered_screen ;;
             t*)       i="${choice#t}"; k="${G_TOOL[i]}"$'\t'"${G_TITLE[i]}"; read -r -a members <<< "${fam[$k]}"; family_screen "${members[@]}" ;;
             *)        game_screen $(( choice - 1 )) ;;
         esac

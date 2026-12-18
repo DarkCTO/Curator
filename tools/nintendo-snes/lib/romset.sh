@@ -444,8 +444,8 @@ romset_ungroup() {
     for d in "$@"; do
         [ -d "$d" ] || { echo "Not a folder: $d" >&2; rc=1; continue; }
         d="${d%/}"
-        local gt gi=0; gt=$(( $(find "$d" -mindepth 1 -maxdepth 1 -type d ! -name '.*' | wc -l) + 1 ))
-        { printf '%s\n' "$d"; find "$d" -mindepth 1 -maxdepth 1 -type d ! -name '.*' | LC_ALL=C sort; } | while IFS= read -r g; do
+        local gt gi=0; gt=$(( $(find "$d" -mindepth 1 -maxdepth 1 -type d ! -name '.*' ! -name "$RS_FILTERED" | wc -l) + 1 ))
+        { printf '%s\n' "$d"; find "$d" -mindepth 1 -maxdepth 1 -type d ! -name '.*' ! -name "$RS_FILTERED" | LC_ALL=C sort; } | while IFS= read -r g; do
             gi=$((gi + 1)); progress "$gi" "$gt" "folders" "$(basename "$g")"
             [ -n "$(find "$g" -mindepth 1 -maxdepth 1 -type d 2>/dev/null)" ] && continue   # game folders have no subfolders
             CURATOR_PROGRESS= "$RS_SCAN" --tsv --shallow "$g" > "$rows.scan" 2>/dev/null
@@ -467,5 +467,233 @@ romset_ungroup() {
         done
     done
     rm -f "$rows" "$rows.scan"
+    return "$rc"
+}
+
+# ---------------------------------------------------------------- filters
+# A filter moves the files of games you don't want (a No-Intro tag in the
+# name: "(Pirate)", "(Beta)"...; or an older revision) into "filtered/" in
+# the games folder, keeping their path: Adventure Island/X.zip becomes
+# filtered/Adventure Island/X.zip, and Unfilter moves it back. Curator still
+# lists filtered games (to put them back); front ends leave them out (files
+# in a folder named "filtered" aren't games to them). Why each file was
+# filtered is kept in filtered/.curator-filtered.tsv (path<TAB>why<TAB>date).
+# filtered/noload.txt tells ES-DE to skip the folder where it lists a games
+# folder as it is.
+RS_FILTERED=filtered
+RS_FILTER_RECORD=.curator-filtered.tsv
+
+# rs_filter_names <folder> - one line per file not filtered yet:
+# path<TAB>name (No-Intro's name for a known dump, else the file's).
+# Archives holding several ROMs are left out.
+rs_filter_names() {
+    "$RS_SCAN" --tsv "$1" | awk -F'\t' -v r="$1/" '
+        $1 == "ERROR" { next }
+        { rel = substr($1, length(r) + 1); if (("/" rel) ~ /\/filtered\//) next }
+        ($1 in name) { multi[$1] = 1; next }
+        { order[++n] = $1; name[$1] = $9 }
+        END {
+            for (i = 1; i <= n; i++) {
+                f = order[i]; if (f in multi) continue
+                nm = name[f]; if (nm == "") { nm = f; sub(/.*\//, "", nm); sub(/\.[^.]*$/, "", nm) }
+                print f "\t" nm
+            }
+        }'
+}
+
+# rs_filter_plan <names> <tags> <latest> <list> - reads rs_filter_names
+# lines. <tags>: tab-separated tags to filter; <latest> 1: also older
+# revisions of a game you have a newer one of. Prints path<TAB>why for each
+# file to filter; with <list> 1 instead each tag in the names and how many
+# files have it (tag<TAB>count, "@rev<TAB>n" for older revisions).
+# Tags: each element of a (...) group ("(USA, Europe)": USA, Europe; "(En,Fr)":
+# En, Fr), a number at the end dropped ("Proto 2", "Rev A": Proto, Rev),
+# "v1.1" as Version, dates as Dated; [...] groups keep their brackets ([b]).
+rs_filter_plan() {
+    awk -F'\t' -v want="$2" -v latest="$3" -v list="$4" '
+        function trim(s) { gsub(/^ +| +$/, "", s); return s }
+        function kind(e) {
+            if (e ~ /^Rev /) return "Rev"
+            if (e ~ /^v[0-9]/) return "Version"
+            if (e ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9](-[0-9][0-9])?$/) return "Dated"
+            if (e ~ / [^ ]*[0-9][^ ]*$/) sub(/ [^ ]*$/, "", e)   # "Proto 2", "Byte-Off 2024"
+            return e
+        }
+        function revval(e,   a, n, i, p, s) {   # comparable: zero-padded parts
+            if (e ~ /^Rev /) e = substr(e, 5); else e = substr(e, 2)
+            n = split(e, a, "."); s = ""
+            for (i = 1; i <= n; i++) {
+                p = a[i]
+                if (p ~ /^[0-9]+$/) p = sprintf("%06d", p)
+                else if (p ~ /^[A-Z]$/) p = sprintf("%06d", index("ABCDEFGHIJKLMNOPQRSTUVWXYZ", p))
+                else p = sprintf("%6s", p)
+                s = s p "."
+            }
+            return s
+        }
+        BEGIN { n = split(want, w, "\t"); for (i = 1; i <= n; i++) if (w[i] != "") WANT[w[i]] = 1 }
+        {
+            f = $1; nm = $2; order[++nf] = f; why[f] = ""; rv[f] = "000000."; rt[f] = "the first release"
+            s = nm
+            while (match(s, /\([^()]*\)|\[[^][]*\]/)) {
+                g = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
+                br = substr(g, 1, 1) == "["; in_ = substr(g, 2, length(g) - 2)
+                if (!br && (in_ ~ /^Rev [0-9A-Z.]+$/ || in_ ~ /^v[0-9][0-9.]*[a-z]?$/)) { rv[f] = revval(in_); rt[f] = in_ }
+                m = split(in_, el, ",")
+                for (i = 1; i <= m; i++) {
+                    e = trim(el[i]); if (e == "") continue
+                    k = br ? "[" e "]" : kind(e)
+                    if ((f, k) in got) continue
+                    got[f, k] = 1; cnt[k]++
+                    if (k in WANT) why[f] = why[f] (why[f] == "" ? "" : ", ") k
+                }
+            }
+            key = nm; gsub(/ \((Rev [0-9A-Z.]+|v[0-9][0-9.]*[a-z]?)\)/, "", key); keyof[f] = key
+            if (why[f] == "" && (!(key in best) || rv[f] > best[key])) { best[key] = rv[f]; bestt[key] = rt[f] }
+        }
+        END {
+            for (i = 1; i <= nf; i++) {
+                f = order[i]
+                if ((latest || list) && why[f] == "" && rv[f] < best[keyof[f]]) {
+                    older++
+                    if (latest) why[f] = "older revision (" bestt[keyof[f]] " kept)"
+                }
+                if (!list && why[f] != "") print f "\t" why[f]
+            }
+            if (list) { for (k in cnt) print k "\t" cnt[k]; print "@rev\t" older + 0 }
+        }' "$1"
+}
+
+# romset_filter [-n] [--tag <tag>]... [--latest] <games folder>
+# romset_filter [-n] --files <games folder> <file>...    (by hand)
+# romset_filter --list <games folder>                    (the tags there)
+# Moves the files of games with any of the tags (and, --latest, older
+# revisions: "(Rev 1)" when you have "(Rev 2)" of the same game and
+# region; "(v1.0)" when you have "(v1.1)") into <games folder>/filtered/,
+# keeping their path. Nothing is overwritten; romset_unfilter undoes it.
+romset_filter() {
+    local dry=0 latest=0 list=0 pick=0 tags="" root f why rel dest d n=0 skipped=0 rc=0 plan names today total i=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -n) dry=1 ;;
+            --latest) latest=1 ;;
+            --list) list=1 ;;
+            --files) pick=1 ;;
+            --tag) [ -n "${2:-}" ] || { echo "--tag needs a tag (Pirate, Beta...)" >&2; return 1; }; tags+="$2"$'\t'; shift ;;
+            *) break ;;
+        esac
+        shift
+    done
+    [ -d "${1:-}" ] || { echo "Name the games folder." >&2; return 1; }
+    root="$(readlink -f "$1")"; shift
+    plan="$(mktemp)"; names="$(mktemp)"
+    if [ "$pick" -eq 1 ]; then
+        for f; do
+            f="$(readlink -f "$f")"; rel="${f#"$root"/}"
+            if [ "$rel" = "$f" ] || [ ! -f "$f" ]; then echo "  not a file in $(basename "$root")/: $f" >&2; rc=1; continue; fi
+            [[ "/$rel" == */filtered/* ]] && { echo "  already filtered: $rel"; continue; }
+            printf '%s\tby hand\n' "$f"
+        done > "$plan"
+    else
+        rs_filter_names "$root" > "$names"
+        if [ "$list" -eq 1 ]; then rs_filter_plan "$names" "" 0 1; rm -f "$plan" "$names"; return 0; fi
+        [ -n "$tags" ] || [ "$latest" -eq 1 ] || { echo "Name what to filter: --tag <tag> (Pirate, Beta...), --latest." >&2; rm -f "$plan" "$names"; return 1; }
+        rs_filter_plan "$names" "$tags" "$latest" 0 > "$plan"
+    fi
+    [ "$dry" -eq 1 ] && echo "Dry run: nothing will be moved."
+    today="$(date +%Y-%m-%d)"; total="$(wc -l < "$plan")"
+    while IFS=$'\t' read -r f why; do
+        i=$((i + 1)); progress "$i" "$total" "$([ "$dry" -eq 1 ] && echo looking at || echo moving)" "$(basename "$f")"
+        rel="${f#"$root"/}"; dest="$root/$RS_FILTERED/$rel"
+        if [ -e "$dest" ]; then echo "  skip (\"$RS_FILTERED/$rel\" exists): $rel"; skipped=$((skipped + 1)); continue; fi
+        if [ "$dry" -eq 1 ]; then echo "  would filter: $rel ($why)"; n=$((n + 1)); continue; fi
+        mkdir -p "$(dirname "$dest")" && mv -n -- "$f" "$dest" && [ ! -e "$f" ] \
+            || { echo "  couldn't move $rel" >&2; rc=1; continue; }
+        printf '%s\t%s\t%s\n' "$rel" "$why" "$today" >> "$root/$RS_FILTERED/$RS_FILTER_RECORD"
+        [ -f "$root/$RS_FILTERED/noload.txt" ] || printf 'Games Curator filtered out (Unfilter puts them back). This file tells ES-DE to skip the folder.\n' > "$root/$RS_FILTERED/noload.txt"
+        d="$(dirname "$f")"   # a game folder it leaves empty goes too (Unfilter makes it again)
+        while [ "$d" != "$root" ] && rmdir -- "$d" 2>/dev/null; do d="$(dirname "$d")"; done
+        echo "  filtered: $rel ($why)"; n=$((n + 1))
+    done < "$plan"
+    progress_done
+    rm -f "$plan" "$names"
+    echo "$([ "$dry" -eq 1 ] && echo "Would filter" || echo "Filtered") $n file(s) into $RS_FILTERED/; skipped $skipped.$([ "$n" -gt 0 ] && echo " Unfilter puts them back.")"
+    return "$rc"
+}
+
+# romset_unfilter [-n] [--tag <why>]... <games folder> [<file>...]
+# romset_unfilter --list <games folder>   (why files were filtered: why<TAB>count)
+# Moves filtered files back where they were (all of them; those filtered
+# for one of the given reasons: a tag, "older revision", "by hand"; or the
+# given files in filtered/). Nothing is overwritten.
+romset_unfilter() {
+    local dry=0 list=0 root fdir rec f rel why r t ok dest d n=0 skipped=0 rc=0 total i=0
+    local -a tags=() files=()
+    local -A WHY=() DONE=() CNT=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -n) dry=1 ;;
+            --list) list=1 ;;
+            --tag) [ -n "${2:-}" ] || { echo "--tag needs a reason" >&2; return 1; }; tags+=("$2"); shift ;;
+            *) break ;;
+        esac
+        shift
+    done
+    [ -d "${1:-}" ] || { echo "Name the games folder." >&2; return 1; }
+    root="$(readlink -f "$1")"; shift
+    fdir="$root/$RS_FILTERED"; rec="$fdir/$RS_FILTER_RECORD"
+    [ -d "$fdir" ] || { [ "$list" -eq 1 ] || echo "Nothing is filtered in $(basename "$root")/."; return 0; }
+    [ -f "$rec" ] && while IFS=$'\t' read -r rel why _; do WHY[$rel]="$why"; done < "$rec"
+    if [ $# -gt 0 ]; then
+        for f; do
+            f="$(readlink -f "$f")"
+            case "$f" in "$fdir"/*) [ -f "$f" ] && files+=("$f") ;; *) echo "  not a filtered file: $f" >&2; rc=1 ;; esac
+        done
+    else
+        mapfile -d '' files < <(find "$fdir" -type f ! -path "$fdir/$RS_FILTER_RECORD" ! -path "$fdir/noload.txt" ! -path '*/.*' -print0 | LC_ALL=C sort -z)
+    fi
+    total=${#files[@]}
+    [ "$list" -eq 1 ] || [ "$dry" -eq 0 ] || echo "Dry run: nothing will be moved."
+    for f in "${files[@]+"${files[@]}"}"; do
+        rel="${f#"$fdir"/}"; why="${WHY[$rel]:-no record}"
+        if [ "$list" -eq 1 ]; then
+            while IFS= read -r r; do [[ "$r" == "older revision"* ]] && r="older revision"; CNT[$r]=$(( ${CNT[$r]:-0} + 1 )); done <<< "${why//, /$'\n'}"
+            continue
+        fi
+        i=$((i + 1)); progress "$i" "$total" "$([ "$dry" -eq 1 ] && echo looking at || echo moving)" "$(basename "$f")"
+        if [ "${#tags[@]}" -gt 0 ]; then
+            ok=0
+            while IFS= read -r r; do
+                [[ "$r" == "older revision"* ]] && r="older revision"
+                for t in "${tags[@]}"; do [ "$r" = "$t" ] && ok=1; done
+            done <<< "${why//, /$'\n'}"
+            [ "$ok" -eq 1 ] || continue
+        fi
+        dest="$root/$rel"
+        if [ -e "$dest" ]; then echo "  skip (\"$rel\" exists): $RS_FILTERED/$rel"; skipped=$((skipped + 1)); continue; fi
+        if [ "$dry" -eq 1 ]; then echo "  would put back: $rel ($why)"; n=$((n + 1)); continue; fi
+        mkdir -p "$(dirname "$dest")" && mv -n -- "$f" "$dest" && [ ! -e "$f" ] \
+            || { echo "  couldn't move $RS_FILTERED/$rel" >&2; rc=1; continue; }
+        DONE[$rel]=1
+        d="$(dirname "$f")"
+        while [ "$d" != "$fdir" ] && rmdir -- "$d" 2>/dev/null; do d="$(dirname "$d")"; done
+        echo "  put back: $rel"; n=$((n + 1))
+    done
+    if [ "$list" -eq 1 ]; then for r in "${!CNT[@]}"; do printf '%s\t%s\n' "$r" "${CNT[$r]}"; done; return 0; fi
+    progress_done
+    if [ "$dry" -eq 0 ]; then
+        # the record: without what's back, or gone
+        if [ -f "$rec" ]; then
+            while IFS=$'\t' read -r rel why t; do
+                [ -n "${DONE[$rel]:-}" ] || [ ! -e "$fdir/$rel" ] || printf '%s\t%s\t%s\n' "$rel" "$why" "$t"
+            done < "$rec" > "$rec.new" && mv -f "$rec.new" "$rec"
+            [ -s "$rec" ] || rm -f "$rec"
+        fi
+        if [ -z "$(find "$fdir" -type f ! -path "$fdir/$RS_FILTER_RECORD" ! -path "$fdir/noload.txt" -print -quit)" ]; then
+            rm -f "$rec" "$fdir/noload.txt"; find "$fdir" -depth -type d -empty -delete 2>/dev/null
+            [ -e "$fdir" ] || echo "  nothing filtered is left: removed $RS_FILTERED/"
+        fi
+    fi
+    echo "$([ "$dry" -eq 1 ] && echo "Would put back" || echo "Put back") $n file(s); skipped $skipped."
     return "$rc"
 }

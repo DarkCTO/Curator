@@ -281,7 +281,8 @@ cmd_sync() {
     while IFS=$'\t' read -r kind a b c; do
         case "$kind" in
             GROUP) ORDER+=("$a"); NAME[$a]="$(sed -E 's/ \[[0-9A-Fa-f]{16}\]$//' <<< "$b")" ;;
-            FILE)  FILES[$a]+="$b"$'\n'; FSUM[$b]="$c" ;;
+            FILE)  esde_filtered "$b" "$real" && continue   # filtered out: not for front ends
+                   FILES[$a]+="$b"$'\n'; FSUM[$b]="$c" ;;
             ERROR) echo "  Unreadable: $a" >&2 ;;
         esac
     done < "$scan"
@@ -295,6 +296,7 @@ cmd_sync() {
     local nameop=INIT
     [ "$NAMES" -eq 1 ] && nameop=SET
     for id in "${ORDER[@]}"; do
+        [ -n "${FILES[$id]:-}" ] || continue   # all its files filtered out
         local -a files=() bases=()
         mapfile -t files < <(printf '%s' "${FILES[$id]}")
         prim=""
