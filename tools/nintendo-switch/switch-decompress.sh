@@ -9,7 +9,7 @@
 # by nsz or other tools - nsz itself is never used. Every NCA is checked
 # against its SHA-256 (an NCA is named after its own hash) as it is
 # written, and a mismatch fails that file. An NSZ that kept everything
-# (switch-compress.sh -K, or nsz -K) comes back byte-identical to the
+# (switch-compress.sh by default, or nsz -K) comes back byte-identical to the
 # original NSP; an XCZ is rebuilt into a gamecard layout with every HFS0
 # hash filled in, and the result is checked against the card header (see
 # lib/nsz_ops.sh decompress_xcz).

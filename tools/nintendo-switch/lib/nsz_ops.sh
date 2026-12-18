@@ -130,7 +130,7 @@ XCZ_HDR_RESERVE=$((0x8000))
 # by ncz_cont_open into the output container started by ncz_contw_begin,
 # replacing each compressible NCA - Program or PublicData, larger than
 # 0x4000, with contiguous sections - by an NCZ. Delta fragments are
-# dropped unless -K. Shared by NSP and XCI (each XCI partition).
+# dropped when KEEP=0 (--drop). Shared by NSP and XCI (each XCI partition).
 compress_entries() {
     local in="$1" tag="$2" line name off size abs secfile ncz_name tk
     local -a entries=("${NCZ_ENTRIES[@]+"${NCZ_ENTRIES[@]}"}")
@@ -145,7 +145,7 @@ compress_entries() {
             if [ "$NCA_MAGIC_OK" -ne 1 ]; then
                 echo "==> [$tag] $name: not an NCA3 (or wrong keys) - copying as-is"
             elif [ "$NCA_CONTENT_TYPE" -eq 4 ] && [ "$KEEP" -eq 0 ]; then
-                echo "==> [$tag] $name: delta fragment - dropped (use -K to keep)"
+                echo "==> [$tag] $name: delta fragment - dropped (--drop)"
                 continue
             elif { [ "$NCA_CONTENT_TYPE" -eq 0 ] || [ "$NCA_CONTENT_TYPE" -eq 5 ]; } && [ "$size" -gt "$NCZ_INCOMPRESSIBLE" ]; then
                 tk="${NCZ_TITLEKEYS[$NCA_RIGHTS_ID]:-}"
@@ -194,7 +194,7 @@ compress_nsp() {
 # bytes held for its header, then each partition as an HFS0 with 0x8000
 # bytes held for its header, files back to back, padded to 0x200. Hashes
 # are left zero, as nsz does. Only the secure partition (the game) is
-# kept unless -K; the others (update = system firmware, normal, logo)
+# kept with --drop; the others (update = system firmware, normal, logo)
 # become empty.
 compress_xci() {
     local in="$1" out="$2" tag="$3" part="$2.part"
@@ -217,7 +217,7 @@ compress_xci() {
         if [ "$KEEP" -eq 1 ] || [ "$pname" = secure ]; then
             compress_entries "$in" "$tag:$pname"
         elif [ "${#NCZ_ENTRIES[@]}" -gt 0 ]; then
-            echo "==> [$tag] $pname partition (${#NCZ_ENTRIES[@]} file(s), $(human "$psize")): dropped (use -K to keep)"
+            echo "==> [$tag] $pname partition (${#NCZ_ENTRIES[@]} file(s), $(human "$psize")): dropped (--drop)"
         fi
         ncz_contw_finish exact
         size=$(( $(stat -c%s "$part") - pstart ))
@@ -323,7 +323,7 @@ decompress_nsz() {
 # (files: first 0x200 bytes; partitions: the partition header). The card
 # header holds the SHA-256 of the original root header, so a match proves
 # the rebuilt layout is the original one. It can't match when the XCZ
-# dropped partitions (made without -K), which is expected and harmless.
+# dropped partitions (made with --drop), which is expected and harmless.
 decompress_xcz() {
     local in="$1" out="$2" tag="$3" part="$2.part"
     local root pdata line pname poff psize pstart names_len strtab rstrtab rlen plen n e

@@ -8,19 +8,19 @@
 #   B  Program NCA, titlekey crypto (ticket in the NSP), first section at
 #      0x0C00 (before 0x4000), second section BKTR with two subsection
 #      counters plus the tail (subsection table) range
-#   C  Data NCA (delta fragment): dropped unless -K
+#   C  Data NCA (delta fragment): dropped with --drop
 #   D  .cnmt.nca: copied as-is
-# then, for each path, compresses (with and without -K, with -V, solid
-# and block), decompresses again, and checks:
-#   - with -K the round trip is byte-identical to the original NSP
-#   - without -K the delta fragment is gone and everything else survives
+# then, for each path, compresses (by default, which keeps everything,
+# and with --drop; with -V, solid and block), decompresses again, and checks:
+#   - by default the round trip is byte-identical to the original NSP
+#   - with --drop the delta fragment is gone and everything else survives
 #   - the NCZ zstd stream really holds the DECRYPTED plaintext
 #   - a block-compressed NCZ (NCZBLOCK, like nsz -B makes) decompresses
 #     correctly, including a block stored uncompressed
 #   - -B block compression round-trips byte-identically
 # then does the same for a synthetic XCI (tests/xci_builder.sh) holding
 # those files in its secure partition: -K round trip byte-identical, nsz's
-# XCZ layout, other partitions dropped without -K, the card header's root
+# XCZ layout, other partitions dropped with --drop, the card header's root
 # hash matched after rebuilding; and finally that both paths write
 # byte-identical NSZs/XCZs and can each decompress the other's output.
 #
@@ -46,6 +46,9 @@ source "$SCRIPT_DIR/lib/ncz.sh"
 
 W="$(mktemp -d)"
 trap 'rm -rf "$W"' EXIT
+# Sandbox HOME and XDG dirs so nothing the scripts run can touch real ones.
+export HOME="$W/home" XDG_CONFIG_HOME="$W/home/.config" XDG_DATA_HOME="$W/home/.local/share" XDG_CACHE_HOME="$W/home/.cache" XDG_STATE_HOME="$W/home/.local/state"
+mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME"
 PASS=0; FAIL=0
 ok()   { echo "PASS: ${MODE:+[$MODE] }$1"; PASS=$((PASS + 1)); }
 bad()  { echo "FAIL: ${MODE:+[$MODE] }$1"; FAIL=$((FAIL + 1)); }
@@ -87,16 +90,16 @@ suite() {
     local R="$W/$MODE"
     mkdir -p "$R"
     echo "=== $MODE path"
-    echo "--- compress with -K -V, then decompress"
-    if run -K -V -o "$R/z" "$NSP"; then ok "compress -K -V succeeded"; else bad "compress -K -V (log below)"; cat "$W/log"; fi
+    echo "--- compress with -V (default: keep everything), then decompress"
+    if run -V -o "$R/z" "$NSP"; then ok "compress -V succeeded"; else bad "compress -V (log below)"; cat "$W/log"; fi
     NSZ="$R/z/Test Game [0100ABCD00000000][v0].nsz"
     if [ -f "$NSZ" ]; then
         grep -q "verified" "$W/log" && ok "built-in -V verification ran" || bad "no verification output"
         [ "$(stat -c%s "$NSZ")" -lt $(( $(stat -c%s "$NSP") / 4 )) ] && ok "NSZ is much smaller ($(stat -c%s "$NSZ") bytes)" || bad "NSZ not smaller"
         if run -D -o "$R/u" "$NSZ" && cmp -s "$NSP" "$R/u/Test Game [0100ABCD00000000][v0].nsp"; then
-            ok "round trip with -K is byte-identical"
+            ok "default round trip is byte-identical"
         else
-            bad "round trip with -K differs"; cat "$W/log"
+            bad "default round trip differs"; cat "$W/log"
         fi
 
         if bash "$SCRIPT_DIR/switch-compress.sh" ${MODE:+$([ "$MODE" = pure ] && echo --pure-bash)} -D -t 2 -k "$KEYS" -o "$R/uD" "$NSZ" >"$W/log" 2>&1 \
@@ -143,15 +146,15 @@ suite() {
         done
     fi
 
-    echo "--- compress without -K (delta fragment dropped)"
-    if run -o "$R/z2" "$NSP"; then
+    echo "--- compress with --drop (delta fragment dropped)"
+    if run --drop -o "$R/z2" "$NSP"; then
         ncz_pfs0_open "$R/z2/Test Game [0100ABCD00000000][v0].nsz"
         names="$(printf '%s\n' "${NCZ_ENTRIES[@]}" | cut -d' ' -f1 | tr '\n' ' ')"
         [[ "$names" != *"$(basename "$C")"* ]] && ok "delta fragment dropped" || bad "delta fragment still present"
         [ "${#NCZ_ENTRIES[@]}" -eq 5 ] && ok "other 5 files kept" || bad "expected 5 files, got ${#NCZ_ENTRIES[@]}"
         if run -D -o "$R/u2" "$R/z2/Test Game [0100ABCD00000000][v0].nsz"; then ok "decompress after drop succeeded (hashes OK)"; else bad "decompress after drop"; cat "$W/log"; fi
     else
-        bad "compress without -K"; cat "$W/log"
+        bad "compress --drop"; cat "$W/log"
     fi
 
     echo "--- block-compressed NCZ (NCZBLOCK)"
@@ -233,9 +236,9 @@ suite() {
         bad "XCI round trip with -K differs (log below)"; cat "$W/log"
     fi
     grep -q "matches the card header" "$W/log" && ok "rebuilt layout matches the card header's root hash" || bad "no root-hash match reported"
-    if run -V -o "$R/x" "$XCI"; then
+    if run --drop -V -o "$R/x" "$XCI"; then
         XCZ="$R/x/$XN.xcz"
-        grep -q "update partition (1 file(s)" "$W/log" && ok "update partition dropped without -K" || bad "no dropped-partition message"
+        grep -q "update partition (1 file(s)" "$W/log" && ok "update partition dropped with --drop" || bad "no dropped-partition message"
         cmp -s <(head -c $((0xF000)) "$XCI") <(head -c $((0xF000)) "$XCZ") && ok "card header and cert area kept" || bad "card header/cert area changed"
         ncz_xci_root "$XCZ"; ncz_cont_open "$XCZ" "$NCZ_XCI_ROOT"
         read -r n o s <<< "${NCZ_ENTRIES[0]}"
@@ -243,7 +246,7 @@ suite() {
             && ok "nsz XCZ layout (root header area 0x8000, empty partition 0x200)" || bad "unexpected XCZ layout: $n at $(( NCZ_DATA_OFF + o )) size $s"
         xci_file "$XCZ" secure "$(basename "${A%a}z")" > /dev/null && xci_file "$XCZ" secure "$(basename "${B%a}z")" > /dev/null \
             && ok "secure partition holds A and B as NCZ" || bad "NCZs missing from the secure partition"
-        xci_file "$XCZ" secure "$(basename "$C")" > /dev/null && bad "delta fragment kept without -K" || ok "delta fragment dropped"
+        xci_file "$XCZ" secure "$(basename "$C")" > /dev/null && bad "delta fragment kept with --drop" || ok "delta fragment dropped"
         if run -D -o "$R/xu" "$XCZ"; then
             grep -q "differs from the original card" "$W/log" && ok "layout difference reported after dropping partitions" || bad "no layout note"
             good=1

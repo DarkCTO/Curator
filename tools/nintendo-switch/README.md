@@ -24,7 +24,9 @@
 >
 > Both write byte-identical NSZs. Options: `-l` level (default 18), `-B`
 > block mode with `-s` block-size exponent (default 20), `-L` long mode,
-> `-K` keep delta fragments (dropped by default, as nsz does), `-V` verify,
+> everything is kept by default (`-K`), so decompressing gives back the
+> original file byte for byte; `--drop` drops delta fragments (and XCI
+> non-game partitions) as nsz does by default. `-V` verify,
 > `-w` overwrite, `-t` threads (default: all cores), `-o` output dir, `-k`
 > keys.
 >
@@ -33,7 +35,7 @@
 > HFS0 with 0x8000 bytes held for its header, padded to 0x200, hashes
 > left zero. The NCAs of the secure partition (the game) are compressed;
 > the other partitions (update = system firmware, normal, logo) are
-> emptied unless `-K`, as nsz does. Unlike nsz, the certificate area
+> emptied with `--drop`, as nsz does by default. Unlike nsz, the certificate area
 > before the root HFS0 is kept, so nothing is lost. `-D` rebuilds a
 > gamecard layout (headers padded to 0x200, files back to back, every
 > HFS0 hash filled in) and checks the rebuilt root header against the

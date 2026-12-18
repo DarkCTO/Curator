@@ -83,7 +83,7 @@ PURE=0
 BROWSE_DIR=""
 MERGE_IN="";    MERGE_OUT=""
 SPLIT_IN="";    SPLIT_OUT=""
-COMPRESS_IN=""; COMPRESS_OUT=""; C_LEVEL=18; C_BLOCK=0; C_KEEP=0; C_VERIFY=1
+COMPRESS_IN=""; COMPRESS_OUT=""; C_LEVEL=18; C_BLOCK=0; C_KEEP=1; C_VERIFY=1
 DECOMPRESS_IN=""; DECOMPRESS_OUT=""
 CRYPT_IN="";    CRYPT_OUT="";    X_COMPAT=0; X_VERIFY=1
 ENCRYPT_IN="";  ENCRYPT_OUT="";  E_COMPAT=0
@@ -112,7 +112,9 @@ load_settings() {
             COMPRESS_OUT) COMPRESS_OUT="$value" ;;
             C_LEVEL)      [[ "$value" =~ ^[0-9]+$ ]] && [ "$value" -ge 1 ] && [ "$value" -le 22 ] && C_LEVEL="$value" ;;
             C_BLOCK)      [ "$value" = 1 ] && C_BLOCK=1 || C_BLOCK=0 ;;
-            C_KEEP)       [ "$value" = 1 ] && C_KEEP=1 || C_KEEP=0 ;;
+            # The old C_KEEP key is ignored: it was saved as 0 while dropping was
+            # the default. Keeping everything is now the default; C_DROP=1 opts out.
+            C_DROP)       [ "$value" = 1 ] && C_KEEP=0 || C_KEEP=1 ;;
             C_VERIFY)     [ "$value" = 0 ] && C_VERIFY=0 || C_VERIFY=1 ;;
             DECOMPRESS_IN)  DECOMPRESS_IN="$value" ;;
             DECOMPRESS_OUT) DECOMPRESS_OUT="$value" ;;
@@ -137,8 +139,8 @@ save_settings() {
     {
         printf 'GAMES_DIR=%s\nKEYS_FILE=%s\nPURE=%s\nBROWSE_DIR=%s\n' "$GAMES_DIR" "$KEYS_FILE" "$PURE" "$BROWSE_DIR"
         printf 'MERGE_IN=%s\nMERGE_OUT=%s\nSPLIT_IN=%s\nSPLIT_OUT=%s\n' "$MERGE_IN" "$MERGE_OUT" "$SPLIT_IN" "$SPLIT_OUT"
-        printf 'COMPRESS_IN=%s\nCOMPRESS_OUT=%s\nC_LEVEL=%s\nC_BLOCK=%s\nC_KEEP=%s\nC_VERIFY=%s\n' \
-            "$COMPRESS_IN" "$COMPRESS_OUT" "$C_LEVEL" "$C_BLOCK" "$C_KEEP" "$C_VERIFY"
+        printf 'COMPRESS_IN=%s\nCOMPRESS_OUT=%s\nC_LEVEL=%s\nC_BLOCK=%s\nC_DROP=%s\nC_VERIFY=%s\n' \
+            "$COMPRESS_IN" "$COMPRESS_OUT" "$C_LEVEL" "$C_BLOCK" "$(( 1 - C_KEEP ))" "$C_VERIFY"
         printf 'DECOMPRESS_IN=%s\nDECOMPRESS_OUT=%s\n' "$DECOMPRESS_IN" "$DECOMPRESS_OUT"
         printf 'CRYPT_IN=%s\nCRYPT_OUT=%s\nX_COMPAT=%s\nX_VERIFY=%s\n' "$CRYPT_IN" "$CRYPT_OUT" "$X_COMPAT" "$X_VERIFY"
         printf 'ENCRYPT_IN=%s\nENCRYPT_OUT=%s\nE_COMPAT=%s\n' "$ENCRYPT_IN" "$ENCRYPT_OUT" "$E_COMPAT"
@@ -657,7 +659,7 @@ compress_args() {   # <0|1 decompress>
     if [ "$1" -eq 0 ]; then
         JOB_ARGS+=(-l "$C_LEVEL")
         [ "$C_BLOCK" -eq 1 ] && JOB_ARGS+=(-B)
-        [ "$C_KEEP" -eq 1 ] && JOB_ARGS+=(-K)
+        [ "$C_KEEP" -eq 1 ] || JOB_ARGS+=(--drop)
         [ "$C_VERIFY" -eq 1 ] && JOB_ARGS+=(-V)
     fi
     return 0
@@ -676,7 +678,7 @@ compress_screen() {
         in="$(job_in "$COMPRESS_IN")"; out="$(job_out "$COMPRESS_OUT" "$in" compressed)"
         n=0; [ -n "$in" ] && [ -d "$in" ] && n="$(count_ext "$in" nsp xci)"
         if [ "$C_BLOCK" -eq 1 ]; then fmt="Block (random access, slightly larger)"; else fmt="Solid (smallest)"; fi
-        if [ "$C_KEEP" -eq 1 ]; then keep="Keep everything"; else keep="Drop update deltas and XCI system partitions (like nsz)"; fi
+        if [ "$C_KEEP" -eq 1 ]; then keep="Keep everything (decompresses byte-identical)"; else keep="Drop update deltas and XCI system partitions (like nsz, not byte-identical)"; fi
         if [ "$C_VERIFY" -eq 1 ]; then verify="On (decompress and hash-check every NCA)"; else verify="Off"; fi
         choice="$(tui_menu "Compress" "NSP/XCI -> NSZ/XCZ. Compressed games install and run in tools that support NSZ/XCZ. The reverse of Decompress.
 Mode: $(mode_label)" \
@@ -713,7 +715,7 @@ Mode: $(mode_label)" \
 Folder:  $(tui_tilde "$in")
 Output:  $(tui_tilde "$out") ($(free_space "$out") free)
 Mode:    $(mode_label)
-Level:   $C_LEVEL, $([ "$C_BLOCK" -eq 1 ] && echo block || echo solid)$([ "$C_KEEP" -eq 1 ] && echo ", keep everything")$([ "$C_VERIFY" -eq 1 ] && echo ", verify")
+Level:   $C_LEVEL, $([ "$C_BLOCK" -eq 1 ] && echo block || echo solid)$([ "$C_KEEP" -eq 1 ] && echo ", keep everything" || echo ", drop deltas/partitions")$([ "$C_VERIFY" -eq 1 ] && echo ", verify")
 
 Existing output files are skipped." "Compress" || continue
                 run_job "Compress" compress "$COMPRESS_SH" -o "$out" "${JOB_ARGS[@]}" "$in" ;;

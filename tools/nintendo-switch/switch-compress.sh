@@ -3,12 +3,12 @@
 # or decompress NSZ/XCZ back to NSP/XCI, one output file per input.
 #
 # Usage: switch-compress.sh [-D] [-o <output_dir>] [-k prod.keys] [-l <level>]
-#                           [-B] [-s <exp>] [-L] [-K] [-V] [-n] [-w] [-t <threads>]
+#                           [-B] [-s <exp>] [-L] [--drop] [-V] [-n] [-w] [-t <threads>]
 #                           [--pure-bash] [<file-or-dir> ...]
 #
 # Inspired by nsz (https://github.com/nicoboss/nsz), the same way
 # switch-merge.sh is inspired by NSC_Builder: the NSZ/NCZ format and nsz's
-# behaviour (which NCAs get compressed, delta fragments dropped unless -K,
+# behaviour (which NCAs get compressed, delta fragments dropped with --drop,
 # solid vs block layout, the XCZ container layout) are reimplemented here
 # from scratch - nsz itself is never used. Output NSZs/XCZs are standard
 # and open in nsz and every other NSZ-aware tool; any standard NSZ or XCZ
@@ -26,7 +26,8 @@
 # same engine; -D here does the same thing.
 #
 # XCI (gamecard image) -> XCZ compresses the NCAs of the secure partition
-# (the game) and, like nsz, empties the other partitions unless -K. The
+# (the game) and, like nsz, empties the other partitions with --drop. By default
+# everything is kept (-K), so -D gives back the original file byte for byte. The
 # card header and certificate area are kept. XCZ -> XCI rebuilds the
 # gamecard layout with every HFS0 hash filled in.
 #
@@ -53,7 +54,7 @@ BLOCK=0
 BLOCK_EXP=20      # nsz's default block size, 2^20 = 1 MiB
 LONG=0
 DECOMPRESS=0
-KEEP=0
+KEEP=1           # keep everything, so -D gives back the exact input
 VERIFY=0
 OVERWRITE=0
 DRY=0
@@ -64,7 +65,7 @@ INPUTS=()
 usage() {
     cat >&2 <<EOF
 Usage: $0 [-D] [-o <output_dir>] [-k prod.keys] [-l <level>] [-B] [-s <exp>]
-          [-L] [-K] [-V] [-n] [-w] [-t <threads>] [--pure-bash] [<file-or-dir> ...]
+          [-L] [--drop] [-V] [-n] [-w] [-t <threads>] [--pure-bash] [<file-or-dir> ...]
 
   (default)        compress .nsp -> .nsz and .xci -> .xcz
   -D, --decompress decompress .nsz -> .nsp and .xcz -> .xci (solid or block);
@@ -77,8 +78,11 @@ Usage: $0 [-D] [-o <output_dir>] [-k prod.keys] [-l <level>] [-B] [-s <exp>]
                    random access) instead of the default solid stream
   -s <exp>         block size exponent 14-32 for -B (default 20 = 1 MiB)
   -L, --long       zstd long-distance matching (slower, sometimes smaller)
-  -K, --keep       keep delta-fragment NCAs and, for XCIs, the non-game
-                   partitions (both dropped by default, as nsz does)
+  -K, --keep       keep everything (the default): delta-fragment NCAs and,
+                   for XCIs, the non-game partitions, so decompressing gives
+                   back the original file byte for byte
+  --drop           drop delta fragments and the XCI non-game partitions, as
+                   nsz does by default (smaller, not byte-identical)
   -V, --verify     after compressing, decompress and check every NCA's hash
   -n               dry run: show what each file would become, write nothing
   -w, --overwrite  replace existing output files (default: skip them)
@@ -99,6 +103,7 @@ while [ $# -gt 0 ]; do
         -L|--long) LONG=1; shift ;;
         -D|--decompress) DECOMPRESS=1; shift ;;
         -K|--keep) KEEP=1; shift ;;
+        --drop|--no-keep) KEEP=0; shift ;;
         -V|--verify) VERIFY=1; shift ;;
         -w|--overwrite) OVERWRITE=1; shift ;;
         -n|--dry-run) DRY=1; shift ;;
