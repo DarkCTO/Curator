@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # snes-filter.sh - moves games you don't want out of the way, into filtered/.
 #
-# Usage: snes-filter.sh [-n] [--tag <tag>]... [--latest] <games folder>
+# Usage: snes-filter.sh [-n] [--tag <tag>]... [--latest] [--one [--prefer <tags>]] <games folder>
 #        snes-filter.sh [-n] --files <games folder> <file>...
 #        snes-filter.sh --list <games folder>
 #
@@ -19,6 +19,11 @@
 #   --tag <tag>  a tag ("Proto" stands for "Proto 1", "Proto 2"...; "Rev"
 #                for any revision); give it again for more
 #   --latest     keep only the latest revision of each game
+#   --one        one game, one ROM (1G1R): keep one version of each game
+#                (No-Intro's Parent/Clone list links them; else the names
+#                without tags): the one with the tag earliest in --prefer
+#                (default "USA, World, Europe, En, Japan"), then fewer
+#                Beta/Proto/Demo tags, the newest revision, the shortest name
 set -uo pipefail
 export LC_ALL=C
 SNES_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
@@ -26,4 +31,5 @@ source "$SNES_DIR/lib/snes.sh"
 source "$SNES_DIR/lib/romset.sh"
 [ $# -gt 0 ] && [ "$1" != -h ] && [ "$1" != --help ] || { sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 1; }
 snes_dat_auto
+case " $* " in *" --one "*|*" --list "*) snes_pc_auto ;; esac   # 1G1R: the Parent/Clone list
 romset_filter "$@"

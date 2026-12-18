@@ -501,16 +501,22 @@ rs_filter_names() {
         }'
 }
 
-# rs_filter_plan <names> <tags> <latest> <list> - reads rs_filter_names
-# lines. <tags>: tab-separated tags to filter; <latest> 1: also older
-# revisions of a game you have a newer one of. Prints path<TAB>why for each
-# file to filter; with <list> 1 instead each tag in the names and how many
-# files have it (tag<TAB>count, "@rev<TAB>n" for older revisions).
+# rs_filter_plan <names> <tags> <latest> <list> [<one> <prefer>] - reads
+# rs_filter_names lines. <tags>: tab-separated tags to filter; <latest> 1:
+# also older revisions of a game you have a newer one of; <one> 1: one
+# version of each game (1G1R) - the versions of a game are No-Intro's
+# Parent/Clone group (else the names without tags), and the one kept is,
+# in order: the one with the tag earliest in <prefer> (tab-separated, e.g.
+# USA, World, Europe), the one with fewer pre-release tags (Beta, Proto,
+# Demo...), the newest revision, the shortest name. Prints path<TAB>why for
+# each file to filter; with <list> 1 instead each tag in the names and how
+# many files have it (tag<TAB>count; "@rev<TAB>n" older revisions, "@one<TAB>n"
+# what 1G1R would move).
 # Tags: each element of a (...) group ("(USA, Europe)": USA, Europe; "(En,Fr)":
 # En, Fr), a number at the end dropped ("Proto 2", "Rev A": Proto, Rev),
 # "v1.1" as Version, dates as Dated; [...] groups keep their brackets ([b]).
 rs_filter_plan() {
-    awk -F'\t' -v want="$2" -v latest="$3" -v list="$4" '
+    awk -F'\t' -v want="$2" -v latest="$3" -v list="$4" -v one="${5:-0}" -v prefer="${6:-}" -v pctsv="$RS_PC_TSV" '
         function trim(s) { gsub(/^ +| +$/, "", s); return s }
         function kind(e) {
             if (e ~ /^Rev /) return "Rev"
@@ -531,9 +537,17 @@ rs_filter_plan() {
             }
             return s
         }
-        BEGIN { n = split(want, w, "\t"); for (i = 1; i <= n; i++) if (w[i] != "") WANT[w[i]] = 1 }
+        BEGIN {
+            n = split(want, w, "\t"); for (i = 1; i <= n; i++) if (w[i] != "") WANT[w[i]] = 1
+            n = split(prefer, w, "\t"); for (i = 1; i <= n; i++) if (w[i] != "" && !(w[i] in PREF)) PREF[w[i]] = i
+            split("Beta Proto Demo Sample Alpha Promo Kiosk Pirate", w, " "); for (i in w) PRE[w[i]] = 1
+            if ((one || list) && pctsv != "") while ((getline line < pctsv) > 0) { split(line, w, "\t"); TITLE[w[1]] = w[2] }
+        }
         {
             f = $1; nm = $2; order[++nf] = f; why[f] = ""; rv[f] = "000000."; rt[f] = "the first release"
+            name[f] = nm; pr[f] = 999; pre[f] = 0
+            if (nm in TITLE) gk[f] = "pc\t" TITLE[nm]
+            else { t = nm; gsub(/ *(\([^()]*\)|\[[^][]*\])/, "", t); gk[f] = "nm\t" t }
             s = nm
             while (match(s, /\([^()]*\)|\[[^][]*\]/)) {
                 g = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
@@ -546,10 +560,19 @@ rs_filter_plan() {
                     if ((f, k) in got) continue
                     got[f, k] = 1; cnt[k]++
                     if (k in WANT) why[f] = why[f] (why[f] == "" ? "" : ", ") k
+                    if ((k in PREF) && PREF[k] < pr[f]) pr[f] = PREF[k]
+                    if (k in PRE) pre[f]++
                 }
             }
             key = nm; gsub(/ \((Rev [0-9A-Z.]+|v[0-9][0-9.]*[a-z]?)\)/, "", key); keyof[f] = key
             if (why[f] == "" && (!(key in best) || rv[f] > best[key])) { best[key] = rv[f]; bestt[key] = rt[f] }
+        }
+        function better(a, b) {   # a is a better version to keep than b
+            if (pr[a] != pr[b]) return pr[a] < pr[b]
+            if (pre[a] != pre[b]) return pre[a] < pre[b]
+            if (rv[a] != rv[b]) return rv[a] > rv[b]
+            if (length(name[a]) != length(name[b])) return length(name[a]) < length(name[b])
+            return name[a] < name[b]
         }
         END {
             for (i = 1; i <= nf; i++) {
@@ -558,25 +581,42 @@ rs_filter_plan() {
                     older++
                     if (latest) why[f] = "older revision (" bestt[keyof[f]] " kept)"
                 }
-                if (!list && why[f] != "") print f "\t" why[f]
             }
-            if (list) { for (k in cnt) print k "\t" cnt[k]; print "@rev\t" older + 0 }
+            if (one || list) {   # 1G1R: the best version of each game, among what is left
+                for (i = 1; i <= nf; i++) {
+                    f = order[i]; if (why[f] != "") continue
+                    k = gk[f]; if (!(k in keep) || better(f, keep[k])) keep[k] = f
+                }
+                for (i = 1; i <= nf; i++) {
+                    f = order[i]; if (why[f] != "") continue
+                    k = gk[f]; if (name[f] == name[keep[k]]) continue   # (copies of the kept one stay)
+                    ones++
+                    if (one) why[f] = "1G1R (" name[keep[k]] " kept)"
+                }
+            }
+            for (i = 1; i <= nf; i++) { f = order[i]; if (!list && why[f] != "") print f "\t" why[f] }
+            if (list) { for (k in cnt) print k "\t" cnt[k]; print "@rev\t" older + 0; print "@one\t" ones + 0 }
         }' "$1"
 }
 
-# romset_filter [-n] [--tag <tag>]... [--latest] <games folder>
+# romset_filter [-n] [--tag <tag>]... [--latest] [--one [--prefer <tags>]] <games folder>
 # romset_filter [-n] --files <games folder> <file>...    (by hand)
 # romset_filter --list <games folder>                    (the tags there)
 # Moves the files of games with any of the tags (and, --latest, older
 # revisions: "(Rev 1)" when you have "(Rev 2)" of the same game and
 # region; "(v1.0)" when you have "(v1.1)") into <games folder>/filtered/,
-# keeping their path. Nothing is overwritten; romset_unfilter undoes it.
+# keeping their path; --one: all but one version of each game (1G1R, see
+# rs_filter_plan; --prefer "USA,World,Europe,En,Japan" the order, which is
+# the default). Nothing is overwritten; romset_unfilter undoes it.
 romset_filter() {
-    local dry=0 latest=0 list=0 pick=0 tags="" root f why rel dest d n=0 skipped=0 rc=0 plan names today total i=0
+    local dry=0 latest=0 list=0 pick=0 one=0 prefer="USA	World	Europe	En	Japan" tags="" root f why rel dest d n=0 skipped=0 rc=0 plan names today total i=0
     while [ $# -gt 0 ]; do
         case "$1" in
             -n) dry=1 ;;
             --latest) latest=1 ;;
+            --one) one=1 ;;
+            --prefer) [ -n "${2:-}" ] || { echo "--prefer needs tags in order: \"USA,World,Europe\"" >&2; return 1; }
+                      prefer="$(sed 's/ *, */\t/g; s/^ *//; s/ *$//' <<< "$2")"; shift ;;
             --list) list=1 ;;
             --files) pick=1 ;;
             --tag) [ -n "${2:-}" ] || { echo "--tag needs a tag (Pirate, Beta...)" >&2; return 1; }; tags+="$2"$'\t'; shift ;;
@@ -596,9 +636,10 @@ romset_filter() {
         done > "$plan"
     else
         rs_filter_names "$root" > "$names"
-        if [ "$list" -eq 1 ]; then rs_filter_plan "$names" "" 0 1; rm -f "$plan" "$names"; return 0; fi
-        [ -n "$tags" ] || [ "$latest" -eq 1 ] || { echo "Name what to filter: --tag <tag> (Pirate, Beta...), --latest." >&2; rm -f "$plan" "$names"; return 1; }
-        rs_filter_plan "$names" "$tags" "$latest" 0 > "$plan"
+        if [ "$list" -eq 1 ]; then rs_filter_plan "$names" "" 0 1 0 "$prefer"; rm -f "$plan" "$names"; return 0; fi
+        [ -n "$tags" ] || [ "$latest" -eq 1 ] || [ "$one" -eq 1 ] || { echo "Name what to filter: --tag <tag> (Pirate, Beta...), --latest, --one." >&2; rm -f "$plan" "$names"; return 1; }
+        [ "$one" -eq 0 ] || romset_pc_ready || echo "(No Parent/Clone list: versions of a game are told by their names without tags.)"
+        rs_filter_plan "$names" "$tags" "$latest" 0 "$one" "$prefer" > "$plan"
     fi
     [ "$dry" -eq 1 ] && echo "Dry run: nothing will be moved."
     today="$(date +%Y-%m-%d)"; total="$(wc -l < "$plan")"
@@ -619,6 +660,17 @@ romset_filter() {
     rm -f "$plan" "$names"
     echo "$([ "$dry" -eq 1 ] && echo "Would filter" || echo "Filtered") $n file(s) into $RS_FILTERED/; skipped $skipped.$([ "$n" -gt 0 ] && echo " Unfilter puts them back.")"
     return "$rc"
+}
+
+# rs_reasons <why> - the reasons a file was filtered, one per line: its
+# tags ("Pirate, Beta"), or "older revision", "1G1R" (always alone: the
+# kept version's name, which may hold ", ", follows them)
+rs_reasons() {
+    case "$1" in
+        "older revision"*) echo "older revision" ;;
+        "1G1R"*) echo "1G1R" ;;
+        *) printf '%s\n' "${1//, /$'\n'}" ;;
+    esac
 }
 
 # romset_unfilter [-n] [--tag <why>]... <games folder> [<file>...]
@@ -657,16 +709,15 @@ romset_unfilter() {
     for f in "${files[@]+"${files[@]}"}"; do
         rel="${f#"$fdir"/}"; why="${WHY[$rel]:-no record}"
         if [ "$list" -eq 1 ]; then
-            while IFS= read -r r; do [[ "$r" == "older revision"* ]] && r="older revision"; CNT[$r]=$(( ${CNT[$r]:-0} + 1 )); done <<< "${why//, /$'\n'}"
+            while IFS= read -r r; do CNT[$r]=$(( ${CNT[$r]:-0} + 1 )); done <<< "$(rs_reasons "$why")"
             continue
         fi
         i=$((i + 1)); progress "$i" "$total" "$([ "$dry" -eq 1 ] && echo looking at || echo moving)" "$(basename "$f")"
         if [ "${#tags[@]}" -gt 0 ]; then
             ok=0
             while IFS= read -r r; do
-                [[ "$r" == "older revision"* ]] && r="older revision"
                 for t in "${tags[@]}"; do [ "$r" = "$t" ] && ok=1; done
-            done <<< "${why//, /$'\n'}"
+            done <<< "$(rs_reasons "$why")"
             [ "$ok" -eq 1 ] || continue
         fi
         dest="$root/$rel"

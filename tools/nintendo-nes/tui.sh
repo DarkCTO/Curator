@@ -57,6 +57,8 @@ CONF="$CONF_DIR/nintendo-nes.conf"
 GAMES_DIR=""
 FILTER_TAGS=""      # the tags last ticked in Filter, "|"-separated ("-": none)
 FILTER_LATEST=""    # 1: keep only the latest revision; 0: don't ("": never chosen)
+FILTER_ONE=""       # 1: one version of each game (1G1R)
+FILTER_PREFER="USA, World, Europe, En, Japan"   # 1G1R: the tags to keep first, in order
 LIB_CHANGED=0
 
 load_settings() {
@@ -68,6 +70,8 @@ load_settings() {
             GAMES_DIR) GAMES_DIR="$value" ;;
             FILTER_TAGS) FILTER_TAGS="$value" ;;
             FILTER_LATEST) FILTER_LATEST="$value" ;;
+            FILTER_ONE) FILTER_ONE="$value" ;;
+            FILTER_PREFER) [ -n "$value" ] && FILTER_PREFER="$value" ;;
         esac
     done < "$CONF"
 }
@@ -77,6 +81,8 @@ save_settings() {
         printf 'GAMES_DIR=%s\n' "$GAMES_DIR"
         [ -z "$FILTER_TAGS" ] || printf 'FILTER_TAGS=%s\n' "$FILTER_TAGS"
         [ -z "$FILTER_LATEST" ] || printf 'FILTER_LATEST=%s\n' "$FILTER_LATEST"
+        [ -z "$FILTER_ONE" ] || printf 'FILTER_ONE=%s\n' "$FILTER_ONE"
+        printf 'FILTER_PREFER=%s\n' "$FILTER_PREFER"
     } > "$CONF"
 }
 # system_subdir <folder> <system> - the system's own folder inside a main
@@ -218,16 +224,17 @@ FILTER_FIRST=(Pirate Beta Proto Demo Sample Alpha Promo Kiosk Unl Aftermarket Pr
 FILTER_DEFAULT="Pirate|Beta|Proto|Demo|Sample|Alpha"
 filter_screen() {
     need_games_dir || return
-    local g tmp sel t c revn on picked
+    local g tmp sel t c revn onen on picked pref hint
     local -a items=() args=()
     local -A CNT=() SEEN=()
     g="$(games_dir)"; tmp="$(mktemp)"
-    tui_run_gauge "Filter" "Reading the tags in $(tui_tilde "$g")..." "$tmp" "$FILTER_SH" --list "$g"
+    tui_run_gauge "Filter" "Reading the tags in $(tui_tilde "$g")..." "$tmp" "$FILTER_SH" --list --prefer "$FILTER_PREFER" "$g"
     while IFS=$'\t' read -r t c; do [ -n "$t" ] && [[ "$c" =~ ^[0-9]+$ ]] && CNT[$t]="$c"; done < "$tmp"
-    revn="${CNT[@rev]:-0}"; unset 'CNT[@rev]'
+    revn="${CNT[@rev]:-0}"; onen="${CNT[@one]:-0}"; unset 'CNT[@rev]' 'CNT[@one]'
     [ "${#CNT[@]}" -gt 0 ] || [ "$revn" -gt 0 ] || { rm -f "$tmp"; tui_msg "Filter" "No games with tags in $(tui_tilde "$g") (or nothing left to filter)."; return; }
     picked="${FILTER_TAGS:-$FILTER_DEFAULT}"
     on() { case "|$picked|" in *"|$1|"*) echo ON ;; *) echo OFF ;; esac; }
+    items+=("@one" "One game, one ROM (1G1R): one version of each game, by your order, next ($onen file(s) with: $FILTER_PREFER)" "$([ "${FILTER_ONE:-0}" = 1 ] && echo ON || echo OFF)")
     items+=("@latest" "Older revisions: keep just the latest of each game ($revn file(s))" "$([ "${FILTER_LATEST:-1}" = 1 ] && echo ON || echo OFF)")
     for t in "${FILTER_FIRST[@]}"; do
         [ -n "${CNT[$t]:-}" ] || continue
@@ -239,12 +246,26 @@ filter_screen() {
     done < <(for t in "${!CNT[@]}"; do printf '%s\t%s\n' "${CNT[$t]}" "$t"; done | sort -t$'\t' -k1,1nr -k2,2)
     rm -f "$tmp"
     sel="$(tui_checklist "Filter" "Games whose No-Intro name has a ticked tag go into $(tui_tilde "$g")/filtered/, out of the front ends (Curator still lists them; Unfilter puts them back). Any ticked tag is enough: ticking Japan also takes \"(Japan, USA)\"." "${items[@]}")" || return
-    FILTER_LATEST=0; FILTER_TAGS=""
+    FILTER_LATEST=0; FILTER_ONE=0; FILTER_TAGS=""
     while IFS= read -r t; do
         [ -n "$t" ] || continue
-        if [ "$t" = @latest ]; then FILTER_LATEST=1; args+=(--latest)
-        else FILTER_TAGS+="${FILTER_TAGS:+|}$t"; args+=(--tag "$t"); fi
+        case "$t" in
+            @latest) FILTER_LATEST=1; args+=(--latest) ;;
+            @one) FILTER_ONE=1 ;;
+            *) FILTER_TAGS+="${FILTER_TAGS:+|}$t"; args+=(--tag "$t") ;;
+        esac
     done <<< "$sel"
+    if [ "$FILTER_ONE" -eq 1 ]; then
+        # the order: the region and language tags here, most files first, as a hint
+        hint="$(for t in "${!CNT[@]}"; do case "$t" in USA|Europe|Japan|World|Asia|Korea|China|Taiwan|Brazil|Australia|Canada|France|Germany|Spain|Italy|Netherlands|Sweden|Russia|UK|Hong\ Kong|Scandinavia|En|Ja|Fr|De|Es|It|Nl|Sv|Pt|Ru|Ko|Zh) printf '%s\t%s\n' "${CNT[$t]}" "$t" ;; esac; done | sort -t$'\t' -k1,1nr | cut -f2 | head -16 | paste -sd, | sed 's/,/, /g')"
+        pref="$(tui_input "One game, one ROM" "Of each game's versions (No-Intro's Parent/Clone list links them), the one kept has the tag earliest in this list; then fewer Beta/Proto/Demo tags, the newest revision, the shortest name. A game with none of these tags still keeps one version.
+
+Tags here: $hint
+
+Your order, comma-separated:" "$FILTER_PREFER")" || return
+        [ -n "${pref// /}" ] && FILTER_PREFER="$pref"
+        args+=(--one --prefer "$FILTER_PREFER")
+    fi
     [ -n "$FILTER_TAGS" ] || FILTER_TAGS="-"
     save_settings
     [ "${#args[@]}" -gt 0 ] || { tui_msg "Filter" "Nothing ticked: nothing to filter."; return; }

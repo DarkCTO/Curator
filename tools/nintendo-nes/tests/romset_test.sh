@@ -292,6 +292,27 @@ check "a taken place: skipped, kept in filtered/" has "$W/u5" "skip (\"Tool (Jap
 rm "$F/Tool (Japan) (v1.0).$EXT"; bash "$T/$P-unfilter.sh" "$F" > "$W/u6" 2>&1
 check "the last one back: filtered/ removed, record and noload.txt too" [ -f "$F/Tool (Japan) (v1.0).$EXT" ] && [ ! -e "$F/filtered" ] && has "$W/u6" "removed filtered/"
 
+echo "== one game, one ROM (1G1R)"
+O="$W/one"; mkdir -p "$O/Hero"
+cp "$S/Hero (USA).$EXT" "$S/Hero (Europe).$EXT" "$O/Hero/"; cp "$S/Hero no Bouken (Japan).$EXT" "$O/"   # one game (Parent/Clone)
+cp "$S/Solo (USA).$EXT" "$O/"                                                                       # alone
+mkrom "$O/Thing (Japan).$EXT" 8; mkrom "$O/Thing (USA) (Beta).$EXT" 8; mkrom "$O/Thing (USA) (Virtual Console).$EXT" 8   # by name
+mkrom "$O/Zed, The (Japan).$EXT" 8; mkrom "$O/Zed, The (USA).$EXT" 8
+bash "$T/$P-filter.sh" --list "$O" > "$W/ol" 2>&1
+check "list: what 1G1R would move" grep -qx "@one"$'\t'"5" "$W/ol"
+bash "$T/$P-filter.sh" -n --one "$O" > "$W/o0" 2>&1
+check "the versions of a game by the Parent/Clone list: USA kept" has "$W/o0" "would filter: Hero no Bouken (Japan).$EXT (1G1R (Hero (USA) kept))" && has "$W/o0" "would filter: Hero/Hero (Europe).$EXT (1G1R (Hero (USA) kept))"
+check "a game alone stays" not has "$W/o0" "Solo"
+check "by name without tags; a release before a Beta" has "$W/o0" "would filter: Thing (USA) (Beta).$EXT (1G1R (Thing (USA) (Virtual Console) kept))" && has "$W/o0" "would filter: Thing (Japan).$EXT"
+bash "$T/$P-filter.sh" -n --one --prefer "Japan, USA" "$O" > "$W/o1" 2>&1
+check "your order: Japan first" has "$W/o1" "would filter: Hero/Hero (USA).$EXT (1G1R (Hero no Bouken (Japan) kept))" && has "$W/o1" "(1G1R (Thing (Japan) kept))"
+bash "$T/$P-filter.sh" --one --tag Beta "$O" > "$W/o2" 2>&1
+check "1G1R with a tag: the tag first, then one of the rest" grep -q "Thing (USA) (Beta).$EXT"$'\t'"Beta"$'\t' "$O/filtered/.curator-filtered.tsv" && [ -f "$O/Thing (USA) (Virtual Console).$EXT" ] && [ -f "$O/Hero/Hero (USA).$EXT" ]
+bash "$T/$P-unfilter.sh" --list "$O" > "$W/ou" 2>&1
+check "unfilter list: 1G1R, and a kept name with a comma doesn't split" grep -qx "1G1R"$'\t'"4" "$W/ou" && grep -qx "Beta"$'\t'"1" "$W/ou" && [ "$(wc -l < "$W/ou")" -eq 2 ]
+bash "$T/$P-unfilter.sh" --tag 1G1R "$O" > "$W/ou2" 2>&1
+check "unfilter 1G1R: those back, the Beta stays" [ -f "$O/Hero no Bouken (Japan).$EXT" ] && [ -f "$O/Zed, The (Japan).$EXT" ] && [ -f "$O/filtered/Thing (USA) (Beta).$EXT" ]
+
 echo
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

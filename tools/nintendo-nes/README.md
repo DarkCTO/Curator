@@ -104,11 +104,23 @@ there, the first release when a "(Rev 1)" is, "(v1.0)" when "(v1.10)" is.
 Your ticks are remembered (Pirate, Beta, Proto, Demo, Sample, Alpha and
 the latest revision are ticked the first time).
 
+"One game, one ROM (1G1R)" keeps one version of each game. No-Intro's
+Parent/Clone list links a game's versions ("Takahashi Meijin no
+Bouken-jima (Japan)" and "Adventure Island (USA)"; without the list, the
+names without tags). The one kept has the tag earliest in your preference
+order, asked next (default "USA, World, Europe, En, Japan", with the region
+and language tags your files have as a hint), then fewer pre-release tags
+(Beta, Proto, Demo...), then the newest revision, then the shortest name
+("Mega Man 2 (USA)" over "Mega Man 2 (USA) (Virtual Console)"). A game
+with none of your tags still keeps one version; copies of the kept version
+stay. Tags you tick go first, then 1G1R chooses among what's left. Your
+order is remembered.
+
 A filtered file keeps its path: `Adventure Island/X.zip` becomes
 `filtered/Adventure Island/X.zip` (a game folder left empty goes; Unfilter
 makes it again). Why each file was filtered is kept in
 `filtered/.curator-filtered.tsv`, so Unfilter can put back just one reason
-(Pirate, older revision, by hand) or all. Nothing is overwritten: a file
+(Pirate, older revision, 1G1R, by hand) or all. Nothing is overwritten: a file
 whose place has been taken meanwhile stays in `filtered/`. A game's own
 menu (Browse, or Curator > Games) has Filter it / Unfilter it too.
 
@@ -142,7 +154,7 @@ so nothing is overwritten.
 | `nes-decompress.sh` | Unzips zips holding one ROM (`-n` dry run). |
 | `nes-group.sh` | Puts the versions of each game (No-Intro's Parent/Clone list) into one folder (`-n`, `--all`). |
 | `nes-ungroup.sh` | Moves them back out (`-n`). |
-| `nes-filter.sh` | Moves games into `filtered/` by tag: `nes-filter.sh --tag Pirate --tag Beta --latest ~/ROMS/nes` (`-n` dry run, `--latest` older revisions, `--files` by hand, `--list` the tags there). |
+| `nes-filter.sh` | Moves games into `filtered/` by tag: `nes-filter.sh --tag Pirate --tag Beta --latest ~/ROMS/nes` (`-n` dry run, `--latest` older revisions, `--one [--prefer "USA, World, Europe"]` one version of each game, `--files` by hand, `--list` the tags there). |
 | `nes-unfilter.sh` | Puts them back: all, `--tag <why>` (a tag, `older revision`, `by hand`), or the given files (`-n`, `--list` the reasons). |
 | `nes-dat.sh` | The No-Intro list: `update` (only downloads a changed list; `--auto` is what the other scripts run first), `status`, `import <file>`, `pc` (the Parent/Clone list). |
 | `tui.sh` | The menu: Setup (games folder, No-Intro list, logs), Browse (games by title; check and rename each), Verify (report for the whole folder), Rename (preview, then rename), Compress, Decompress, Group, Ungroup, Filter, Unfilter (each previewed first). Long jobs show how far along they are (a progress bar for previews and Browse, the bottom line of the screen while a job runs: "zipping 120/1000: <file>"). Logs are saved in `tools/nintendo-nes/logs/`. |
