@@ -119,6 +119,7 @@ for f in "${ALL[@]+"${ALL[@]}"}"; do
     if [[ "$f" == "ERROR: "* ]]; then printf 'ERR\037%s\n' "${f#ERROR: }"; else FILES+=("$f"); fi
 done > "$TMP/rows"
 scan_read "$TMP/raw" "${FILES[@]+"${FILES[@]}"}"
+progress "${#FILES[@]}" "${#FILES[@]}" "matching with No-Intro, grouping"
 while IFS=$'\x1f' read -r f kind inner size crc dcrc dsize layout chip; do
     [ "$kind" = E ] && { printf 'ERR\037%s\n' "$inner"; continue; }
     status=unknown; game=""; rname=""; hit=""
@@ -133,7 +134,7 @@ done < "$TMP/raw" >> "$TMP/rows"
 
 if [ "$OUT" = tsv ]; then
     awk -F'\037' '$1 == "ROW" { sub(/^ROW\037/, ""); gsub(/\037/, "\t"); print } $1 == "ERR" { print "ERROR\t" $2 }' "$TMP/rows"
-    exit 0
+    progress_done; exit 0
 fi
 
 # by game: the data crc
@@ -192,4 +193,5 @@ for id in "${ORDER[@]+"${ORDER[@]}"}"; do
     fi
 done
 [ "$HAVE_DAT" -eq 1 ] || [ "$OUT" = curator ] || echo "(No No-Intro list installed: run snes-dat.sh update to verify games.)"
+progress_done
 exit 0

@@ -236,8 +236,32 @@ tui_gauge_wait() {
         fi
         printf 'XXX\n%s\n%s\n\n%s\nXXX\n' "$pct" "$text" "$line"
         sleep 0.3
-    done | whiptail --backtitle "$TUI_BACKTITLE" --title "$title" --gauge "$text" 10 "$TUI_W" 0
+    done | whiptail --backtitle "$TUI_BACKTITLE" --title "$title" --gauge "$text"$'\n\n \n ' 12 "$TUI_W" 0   # (whiptail sizes the text to the first one: room for the progress lines)
     wait "$pid" 2>/dev/null
+}
+
+# tui_gauge_open <title> <text> - a progress bar that stays up while the
+# caller works (one bar for a job in several steps, without blinking):
+# tui_gauge_set <percent> <text> updates it, tui_gauge_close takes it down
+# (call it before the next screen).
+TUI_GAUGE_FD=""; TUI_GAUGE_PID=""
+tui_gauge_open() {
+    tui_gauge_close
+    _tui_dims
+    # whiptail sizes the text to the first one: room for two more lines
+    exec {TUI_GAUGE_FD}> >(whiptail --backtitle "$TUI_BACKTITLE" --title "$1" --gauge "$2"$'\n\n \n ' 12 "$TUI_W" 0 2>/dev/null)
+    TUI_GAUGE_PID=$!
+}
+tui_gauge_set() {
+    [ -n "$TUI_GAUGE_FD" ] || return 0
+    printf 'XXX\n%s\n%s\nXXX\n' "$1" "$2" >&"$TUI_GAUGE_FD" 2>/dev/null
+    return 0
+}
+tui_gauge_close() {
+    [ -n "$TUI_GAUGE_FD" ] || return 0
+    exec {TUI_GAUGE_FD}>&-
+    wait "$TUI_GAUGE_PID" 2>/dev/null
+    TUI_GAUGE_FD=""; TUI_GAUGE_PID=""
 }
 
 # tui_run_gauge <title> <text> <out> <command...> - runs the command with

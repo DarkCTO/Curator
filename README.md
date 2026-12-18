@@ -95,7 +95,7 @@ Progress: long jobs say how far along they are ("reading 120/1000"). Curator
 and the tool menus set `CURATOR_PROGRESS` to a file. A job writes its latest
 progress there as one line, `n<TAB>total<TAB>what<TAB>item`, by writing a
 `.part` file and renaming it, and removes the file when it's done. The
-menus show it as a progress bar (`tui_run_gauge`, `tui_gauge_wait` in
+menus show it as a progress bar (`tui_run_gauge`, `tui_gauge_wait`, or `tui_gauge_open`/`tui_gauge_set`/`tui_gauge_close` for one bar over several steps, in
 `lib/tui.sh`), or as the bottom line of the screen while a job's output
 scrolls above it (`tui_status_start`/`tui_status_stop`). The NES and SNES
 tools do this in `lib/progress.sh`. Without the variable, on a terminal

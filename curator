@@ -130,17 +130,27 @@ games_scan() {
     G_TOOL=(); G_TNAME=(); G_ID=(); G_NAME=(); G_SUM=(); G_TITLE=(); G_FILES=(); G_ERRORS=()
     G_GEN=$((G_GEN + 1))
     TUI_BACKTITLE="Curator > Games"
-    local -a tools=(); local pid k=0
+    local -a tools=(); local pid k=0 pn pt pwhat pitem pct intro
+    intro="Every tool that knows games reads the files it understands in $(tui_tilde "$GAMES_DIR")."
     local -A GF=()   # the files of each tool's game
     mapfile -t tools < <(discover_game_tools)
+    tui_gauge_open "Scanning games" "$intro"   # stays up until the list is shown (games_menu)
     for line in "${tools[@]+"${tools[@]}"}"; do
         IFS=$'\t' read -r dir tname <<< "$line"
         k=$((k + 1))
-        # the tool reports "reading n/N" to the file; the gauge shows it
+        # the tool reports "reading n/N" to the file; one bar shows every tool's turn
         CURATOR_PROGRESS="$tmp/progress" bash "$CURATOR_ROOT/tools/$dir/tui.sh" --scan "$GAMES_DIR" > "$tmp/$dir" 2> "$tmp/$dir.err" &
         pid=$!
-        tui_gauge_wait "$pid" "$tmp/progress" "Scanning games ($k/${#tools[@]}): $tname" "Every tool that knows games reads the files it understands in $(tui_tilde "$GAMES_DIR")." \
-            || G_ERRORS+=("$tname: the scan failed: $(tail -n1 "$tmp/$dir.err")")
+        while kill -0 "$pid" 2>/dev/null; do
+            pn=0; pt=0; pwhat=""; pitem=""
+            [ -s "$tmp/progress" ] && IFS=$'\t' read -r pn pt pwhat pitem < "$tmp/progress" 2>/dev/null
+            [[ "$pn" =~ ^[0-9]+$ && "$pt" =~ ^[1-9][0-9]*$ ]] || { pn=0; pt=0; }
+            pct=$(( ( (k - 1) * 100 + (pt > 0 ? pn * 100 / pt : 0) ) / ${#tools[@]} ))
+            tui_gauge_set "$pct" "$intro"$'\n\n'"$tname ($k of ${#tools[@]})${pwhat:+: $pwhat $pn/$pt}"$'\n'"${pitem:0:$(( TUI_W - 8 ))}"
+            sleep 0.2
+        done
+        wait "$pid" || G_ERRORS+=("$tname: the scan failed: $(tail -n1 "$tmp/$dir.err")")
+        rm -f "$tmp/progress"
         while IFS=$'\t' read -r kind a b c; do
             case "$kind" in
                 GROUP)
@@ -283,7 +293,8 @@ games_menu() {
     games_scan
     while true; do
         TUI_BACKTITLE="Curator > Games"
-        tui_info "Listing ${#G_ID[@]} games..."
+        [ -n "$TUI_GAUGE_FD" ] || tui_gauge_open "Games" ""
+        tui_gauge_set 100 "Listing ${#G_ID[@]} games..."
         # versions sharing a title (same tool) are one line
         local -A fam=() famn=()
         for (( i = 0; i < ${#G_ID[@]}; i++ )); do
@@ -305,6 +316,7 @@ games_menu() {
             n=$((n + 1))
         done
         [ "${#G_ERRORS[@]}" -eq 0 ] || items+=("problems" "${#G_ERRORS[@]} file(s) couldn't be read")
+        tui_gauge_close
         choice="$(tui_menu "Games" "$n game(s) in your library, from every tool (versions of a game, such as its regions, are listed together). Pick one to play it, or for its files and what you can do with them." "${items[@]}")" || return
         case "$choice" in
             folder)   games_set_dir && games_scan ;;
