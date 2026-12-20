@@ -5,7 +5,7 @@
 #           (home computers and older systems, where TOSEC is the main
 #           catalog)
 #   DAT     No-Intro: the DAT's name (libretro-database's file, without .dat);
-#           Redump: its code on redump.org (redump.org/datfile/<code>/);
+#           Redump: its code on redump.info, lowercase (redump.info/datfile/<CODE>);
 #           TOSEC: the platform (every DAT named "<platform> - ...")
 nes	no-intro	Nintendo - Nintendo Entertainment System
 famicom	no-intro	Nintendo - Nintendo Entertainment System

@@ -38,10 +38,10 @@
 #             kept up to date there; each download is checked against the
 #             file's git checksum that GitHub lists. No-Intro's own site has
 #             no direct links, so its daily pack is imported instead.
-#   Redump    redump.org's own DATs (redump.org/datfile/<code>/), the newest
-#             there is. redump.org serves only plain HTTP and publishes no
-#             checksum: each download is checked to be a zip holding a
-#             Redump DAT, and its SHA-256 is recorded.
+#   Redump    redump.info's own DATs (redump.info/datfile/<CODE>, BIOS DATs
+#             at /bios/<CODE>), the newest there is; Redump moved there from
+#             redump.org. It publishes no checksum: each download is checked
+#             to hold a Redump DAT, and its SHA-256 is recorded.
 #   TOSEC     tosecdev.org's DAT pack (HTTPS): one zip of every TOSEC DAT
 #             (about 100 MB), released a few times a year, with no
 #             checksum published. It's downloaded only when a newer release
@@ -60,7 +60,7 @@ DATS="${DATS_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/curator/dats}"
 STATE="$DATS/state.tsv"
 MAP="$DATS_TOOL_DIR/systems.tsv"
 NOINTRO_API="${DATS_NOINTRO_API:-https://api.github.com/repos/libretro/libretro-database/contents/metadat/no-intro}"
-REDUMP="${DATS_REDUMP_URL:-http://redump.org}"
+REDUMP="${DATS_REDUMP_URL:-https://redump.info}"
 TOSEC="${DATS_TOSEC_URL:-https://www.tosecdev.org}"
 PACKS="${DATS_PACK_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/curator/dats}"
 
@@ -78,7 +78,7 @@ need() { command -v "$1" > /dev/null || { echo "$1 is needed." >&2; exit 1; }; }
 #   id: the No-Intro DAT name, the Redump code, or the TOSEC platform (its
 #   file is then a folder of DATs); version: the git checksum (No-Intro),
 #   the dated file name (Redump), the pack's release date (TOSEC), or the
-#   DAT's own version (imported); origin: libretro, redump.org,
+#   DAT's own version (imported); origin: libretro, redump.info (redump.org before),
 #   tosecdev.org or import
 
 state_get() {   # state_get <source> <id> <field number>
@@ -108,14 +108,18 @@ ni_catalog() {
 # rd_catalog - "code<TAB>system name" for each Redump DAT (its downloads page)
 rd_catalog() {
     if [ ! -s "$TMP/rd.tsv" ]; then
-        curl -fsSL -m 120 --retry 2 --retry-delay 5 "$REDUMP/downloads/" -o "$TMP/rd.html" || { echo "Couldn't read Redump's downloads page ($REDUMP/downloads/)." >&2; return 1; }
-        # one table row per system: its name, then links to /datfile/<code>/
+        curl -fsSL -m 120 --retry 2 --retry-delay 5 "$REDUMP/downloads" -o "$TMP/rd.html" || { echo "Couldn't read Redump's downloads page ($REDUMP/downloads)." >&2; return 1; }
+        # one table row per system: its name, then links to /datfile/<CODE> and
+        # maybe /bios/<CODE>; codes are kept lowercase, a BIOS DAT as <code>-bios
         tr -d '\r\n' < "$TMP/rd.html" | sed 's/<tr>/\n<tr>/g' | awk '
-            /\/datfile\// {
+            /\/(datfile|bios)\// {
                 row = $0; name = row; sub(/^<tr>[^<]*<td[^>]*>/, "", name); sub(/<\/td>.*/, "", name)
                 gsub(/<[^>]*>/, "", name); gsub(/&amp;/, "\\&", name); gsub(/&middot;|&#183;/, "-", name)
-                while (match(row, /href="\/datfile\/[a-z0-9-]+\/"/)) {
-                    code = substr(row, RSTART + 15, RLENGTH - 17); row = substr(row, RSTART + RLENGTH)
+                sub(/^[ \t]+/, "", name); sub(/[ \t]+$/, "", name)
+                while (match(row, /href="\/(datfile|bios)\/[A-Za-z0-9-]+\/?"/)) {
+                    link = substr(row, RSTART + 7, RLENGTH - 8); row = substr(row, RSTART + RLENGTH)
+                    sub(/\/$/, "", link); n = split(link, part, "/"); code = tolower(part[n])
+                    if (part[1] == "bios" && code !~ /-bios$/) code = code "-bios"
                     if (!seen[code]++) printf "%s\t%s%s\n", code, name, (code ~ /-bios$/ ? " (BIOS)" : "")
                 }
             }' > "$TMP/rd.tsv"
@@ -151,30 +155,44 @@ ni_get() {
     echo "  $([ -n "$have" ] && echo updated || echo got): No-Intro $name$(v="$(dat_version "$file")"; [ -n "$v" ] && echo " ($v)")"
 }
 
+# rd_url <code> - where redump.info serves a code's DAT (<code>-bios: its BIOS DAT)
+rd_url() {
+    case "$1" in
+        *-bios) printf '%s/bios/%s' "$REDUMP" "$(printf '%s' "${1%-bios}" | tr '[:lower:]' '[:upper:]')" ;;
+        *) printf '%s/datfile/%s' "$REDUMP" "$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')" ;;
+    esac
+}
+
 # rd_get <code> - one Redump DAT, if changed (its dated file name says)
 rd_get() {
-    local code="$1" fname name have file inner
+    local code="${1,,}" fname name have file inner url stamp
     [[ "$code" =~ ^[a-z0-9-]+$ ]] || { echo "  Not a Redump code: $code" >&2; rc=1; return 1; }
-    fname="$(curl -sSIL -m 120 --retry 2 --retry-delay 5 "$REDUMP/datfile/$code/" 2>/dev/null | tr -d '\r' \
+    url="$(rd_url "$code")"
+    fname="$(curl -sSIL -m 120 --retry 2 --retry-delay 5 "$url" 2>/dev/null | tr -d '\r' \
         | sed -n 's/^[Cc]ontent-[Dd]isposition:.*filename="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' | tail -n1)"
-    [ -n "$fname" ] || { echo "  Redump has no DAT for \"$code\", or didn't answer (dats.sh list redump; some need a Redump login: download it on redump.org and import it)" >&2; rc=1; return 1; }
+    [ -n "$fname" ] || { echo "  Redump has no DAT for \"$code\", or didn't answer (dats.sh list redump; for one that needs a Redump login, download it on redump.info and import it)" >&2; rc=1; return 1; }
     [[ "$fname" == */* || "$fname" == .* ]] && { echo "  Unexpected file name from Redump: $fname" >&2; rc=1; return 1; }
-    name="$(printf '%s' "${fname%.zip}" | sed 's/ - Datfile (.*$//; s/ Datfile (.*$//; s/ (Datfile.*$//')"
+    stamp="${fname%.zip}"; stamp="${stamp%.dat}"
+    name="$(printf '%s' "$stamp" | sed 's/ - Datfile (.*$//; s/ Datfile (.*$//; s/ (Datfile.*$//; s/ - BIOS Images (.*$/ - BIOS/')"
     have="$(state_get redump "$code" 4)"; file="$(state_get redump "$code" 3)"
     if [ "$FORCE" -eq 0 ] && [ -n "$file" ] && [ -f "$file" ]; then
         [ "$(state_get redump "$code" 6)" = import ] && { echo "  kept: $name (you imported it; get it with --force to replace it)"; return 0; }
-        [ "$have" = "${fname%.zip}" ] && { echo "  up to date: $name"; return 0; }
+        [ "$have" = "$stamp" ] && { echo "  up to date: $name"; return 0; }
     fi
     if [ "$DRY" -eq 1 ]; then say "download Redump: $name ($fname)"; return 0; fi
-    curl -fsSL -m 600 --retry 2 --retry-delay 5 -o "$TMP/dl.zip" "$REDUMP/datfile/$code/" || { echo "  Download failed: $code" >&2; rc=1; return 1; }
+    curl -fsSL -m 600 --retry 2 --retry-delay 5 -o "$TMP/dl.zip" "$url" || { echo "  Download failed: $code" >&2; rc=1; return 1; }
     rm -rf "$TMP/x"; mkdir -p "$TMP/x"
-    unzip -q -o "$TMP/dl.zip" -d "$TMP/x" 2>/dev/null
+    if [ "$(head -c 2 "$TMP/dl.zip")" = PK ]; then
+        unzip -q -o "$TMP/dl.zip" -d "$TMP/x" 2>/dev/null
+    else                                    # BIOS DATs come unzipped
+        mv -f "$TMP/dl.zip" "$TMP/x/dl.dat"
+    fi
     inner="$(find "$TMP/x" -type f -iname '*.dat' | head -n1)"
     [ -n "$inner" ] && head -c 4096 "$inner" | grep -qi 'redump' || { echo "  $code: the download isn't a zip holding a Redump DAT: discarded." >&2; rc=1; return 1; }
     file="$DATS/redump/$name.dat"
     mkdir -p "$DATS/redump" && mv -f "$inner" "$file" || { rc=1; return 1; }
-    state_set redump "$code" "$file" "${fname%.zip}" redump.org
-    echo "  $([ -n "$have" ] && echo updated || echo got): Redump $name ($(printf '%s' "$fname" | grep -o '([0-9-]* [0-9-]*)' | tail -n1 | tr -d '()'); SHA-256 $(sha256sum "$file" | cut -c1-16)...)"
+    state_set redump "$code" "$file" "$stamp" redump.info
+    echo "  $([ -n "$have" ] && echo updated || echo got): Redump $name ($(printf '%s' "$fname" | grep -o '([0-9][0-9 -]*)' | tail -n1 | tr -d '()'); SHA-256 $(sha256sum "$file" | cut -c1-16)...)"
 }
 
 # ---------------------------------------------------------------- TOSEC
@@ -398,7 +416,7 @@ case "$CMD" in
             done || rc=1
         fi
         if [ -z "$want" ] || [ "$want" = redump ]; then
-            echo "Redump (redump.org):"
+            echo "Redump (redump.info):"
             rd_catalog | while IFS=$'\t' read -r c n; do
                 f="$(state_get redump "$c" 3)"
                 printf '  %-12s %s%s\n' "$c" "$n" "$([ -n "$f" ] && [ -f "$f" ] && echo "  [have]")"

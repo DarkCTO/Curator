@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dats_test.sh - offline tests for dats.sh: a fake No-Intro listing
-# (file://) and a fake redump.org (a local HTTP server on 127.0.0.1).
+# (file://) and a fake redump.info (a local HTTP server on 127.0.0.1).
 # Everything happens in a temp folder; HOME and XDG_* point there too.
 set -uo pipefail
 T="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -46,9 +46,9 @@ RD="$W/rd"; mkdir -p "$RD"
 cat > "$RD/downloads.html" <<'EOF'
 <html><body><table>
 <tr><th>System</th><th>Datfile</th></tr>
-<tr><td>Sony - PlayStation</td><td><a href="/datfile/psx/">Datfile</a> &middot; <a href="/datfile/psx-bios/">BIOS</a></td></tr>
-<tr><td>Sega - Mega CD &amp; Sega CD</td><td><a href="/datfile/mcd/">Datfile</a></td></tr>
-<tr><td>Broken</td><td><a href="/datfile/broken/">Datfile</a></td></tr>
+<tr>   <td>Sony - PlayStation</td>  <td><time>2026-12-01</time></td><td><a href="/datfile/PSX">Datfile</a> <a href="/cues/PSX">Cuesheets</a> <a href="/bios/PSX">BIOS</a></td></tr>
+<tr>   <td>Sega - Mega CD &amp; Sega CD</td><td><a href="/datfile/MCD">Datfile</a> <a href="/bios/MCD">BIOS</a></td></tr>
+<tr>   <td>Broken</td><td><a href="/datfile/BROKEN">Datfile</a></td></tr>
 </table></body></html>
 EOF
 mkrd() {   # mkrd <code> <system name> <stamp>  -> $RD/<code>.zip + its name
@@ -60,6 +60,9 @@ with zipfile.ZipFile(sys.argv[1], "w") as z: z.write(sys.argv[2], os.path.basena
 }
 mkrd psx "Sony - PlayStation" "2026-12-01 10-00-00"
 mkrd mcd "Sega - Mega CD & Sega CD" "2026-11-01 10-00-00"
+# redump.info serves BIOS DATs unzipped, at /bios/<CODE>
+printf '<?xml version="1.0"?>\n<datafile>\n\t<header>\n\t\t<name>Sega - Mega CD - BIOS Images</name>\n\t\t<version>2026-06-16</version>\n\t\t<author>redump</author>\n\t</header>\n</datafile>\n' > "$RD/mcd-bios.dat"
+printf 'Sega - Mega CD & Sega CD - BIOS Images (3) (2026-06-16).dat' > "$RD/mcd-bios.name"
 echo "not a zip" > "$RD/broken.zip"; printf 'Broken - Datfile (1) (2026-01-01 00-00-00).zip' > "$RD/broken.name"
 mkdir -p "$W/bin"
 cat > "$W/bin/srv.py" <<'EOF'
@@ -79,15 +82,20 @@ class H(http.server.BaseHTTPRequestHandler):
         elif p.startswith("/downloads/category/") and os.path.exists(os.path.join(root, "cat-" + p.split("/")[3] + ".html")):
             data = open(os.path.join(root, "cat-" + p.split("/")[3] + ".html"), "rb").read()
             self.send_response(200); self.send_header("Content-Type", "text/html")
-        elif p == "/downloads/":
+        elif p == "/rd/downloads":                                                 # Redump's downloads
             data = open(os.path.join(root, "downloads.html"), "rb").read()
             self.send_response(200); self.send_header("Content-Type", "text/html")
-        elif p.startswith("/datfile/") and os.path.exists(os.path.join(root, p.split("/")[2] + ".zip")):
-            c = p.split("/")[2]
+        elif p.startswith("/rd/datfile/") and os.path.exists(os.path.join(root, p.split("/")[3].lower() + ".zip")):
+            c = p.split("/")[3].lower()                                            # redump.info: /datfile/PSX
             data = open(os.path.join(root, c + ".zip"), "rb").read()
             name = open(os.path.join(root, c + ".name")).read()
             self.send_response(200); self.send_header("Content-Type", "application/zip")
             self.send_header("Content-Disposition", 'attachment; filename="%s"' % name)
+        elif p.startswith("/rd/bios/") and os.path.exists(os.path.join(root, p.split("/")[3].lower() + "-bios.dat")):
+            c = p.split("/")[3].lower() + "-bios"
+            data = open(os.path.join(root, c + ".dat"), "rb").read()
+            self.send_response(200); self.send_header("Content-Type", "application/xml")
+            self.send_header("Content-Disposition", 'attachment; filename="%s"' % open(os.path.join(root, c + ".name")).read())
         else:
             data = b"not found"; self.send_response(404)
         self.send_header("Content-Length", str(len(data))); self.end_headers()
@@ -101,7 +109,7 @@ EOF
 python3 -I "$W/bin/srv.py" "$RD" "$W/port" & SRV_PID=$!
 for _ in $(seq 50); do [ -s "$W/port" ] && break; sleep 0.1; done
 [ -s "$W/port" ] || { echo "the test server didn't start"; exit 1; }
-export DATS_REDUMP_URL="http://127.0.0.1:$(cat "$W/port")" DATS_TOSEC_URL="http://127.0.0.1:$(cat "$W/port")"
+export DATS_REDUMP_URL="http://127.0.0.1:$(cat "$W/port")/rd" DATS_TOSEC_URL="http://127.0.0.1:$(cat "$W/port")"
 export DATS_PACK_DIR="$W/packs"
 
 # ---------------------------------------------------------------- fake TOSEC
@@ -158,6 +166,9 @@ out="$(bash "$D" get psx 2>&1)"
 has "$out" "up to date: Sony - PlayStation" "second psx"
 out="$(bash "$D" get redump:psx-bios 2>&1)"; r=$?
 [ "$r" -ne 0 ] && ok || bad "missing redump DAT should fail"
+out="$(bash "$D" get redump:mcd-bios 2>&1)"; r=$?
+[ "$r" -eq 0 ] && ok || bad "redump BIOS DAT (unzipped): $out"
+[ -f "$DATS_DIR/redump/Sega - Mega CD & Sega CD - BIOS.dat" ] && ok || bad "redump BIOS DAT file: $(ls "$DATS_DIR/redump")"
 out="$(bash "$D" get redump:broken 2>&1)"; r=$?
 has "$out" "isn't a zip holding a Redump DAT" "broken zip"
 [ ! -e "$DATS_DIR/redump/Broken.dat" ] && ok || bad "broken zip kept"
@@ -188,7 +199,7 @@ grep -q 20261215 "$DATS_DIR/no-intro/Nintendo - Game Boy.dat" && ok || bad "gb f
 # ---------------------------------------------------------------- status / path
 out="$(bash "$D" status 2>&1)"
 has "$out" "Nintendo - Game Boy  (20261215-000000" "status gb"
-has "$out" "from redump.org" "status origin"
+has "$out" "from redump.info" "status origin"
 out="$(bash "$D" path sfc)"
 [ "$out" = "$DATS_DIR/no-intro/Nintendo - Super Nintendo Entertainment System.dat" ] && ok || bad "path sfc: $out"
 bash "$D" path saturn > /dev/null 2>&1 && bad "path for a DAT not had" || ok

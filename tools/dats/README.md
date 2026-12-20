@@ -58,13 +58,12 @@ systems, where it is the main catalog. Systems with no DAT at all
   No-Intro's own site ([DAT-o-MATIC](https://datomatic.no-intro.org)) has
   no direct download links. For its newest lists, download its daily pack
   there and import it.
-- **Redump**: [redump.org](http://redump.org/downloads/)'s own DATs, the
-  newest there are. The DAT's dated file name (from the server) tells
-  whether it changed. redump.org serves only plain HTTP and publishes no
-  checksums, so each download is checked to be a zip holding a Redump DAT,
-  and its SHA-256 is recorded. A few Redump DATs need a redump.org login.
-  Download those there and import them. redump.org is sometimes slow or
-  busy (HTTP 503); requests are retried twice.
+- **Redump**: [redump.info](https://redump.info/downloads)'s own DATs,
+  the newest there are (Redump moved there from redump.org). The DAT's
+  dated file name (from the server) tells whether it changed. Redump
+  publishes no checksums, so each download is checked to hold a Redump DAT,
+  and its SHA-256 is recorded. BIOS DATs (`psx-bios` and the like) come
+  from `/bios/<CODE>`. Requests are retried twice.
 
 - **TOSEC**: [tosecdev.org](https://www.tosecdev.org/downloads)'s DAT
   pack. It's one zip of every TOSEC DAT (about 100 MB, 4,700 DATs),
@@ -87,4 +86,4 @@ the downloaded one.
 - Logs: `tools/dats/logs/` (git-ignored).
 
 Needs `curl`, `jq` and `unzip`. Tests: `tests/dats_test.sh` (offline: a fake
-GitHub listing, and a fake redump.org and tosecdev.org on 127.0.0.1).
+GitHub listing, and a fake redump.info and tosecdev.org on 127.0.0.1).
