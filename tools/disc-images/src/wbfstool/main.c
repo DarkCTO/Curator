@@ -1,11 +1,14 @@
-/* wbfstool - Wii disc images <-> WBFS files (what USB loaders on a Wii
- * read; Dolphin reads them too).
+/* wbfstool - "scrubbed" disc files, which keep only the blocks a game
+ * uses: Wii discs <-> WBFS files (what USB loaders on a Wii read), and
+ * GameCube/Wii discs <-> CISO files (Nintendont, USB loaders). Dolphin
+ * reads both.
  *
  *   wbfstool create [--split | --split-size <bytes>] [--keys <file>] <in.iso> <out.wbfs>
- *   wbfstool extract <in.wbfs> <out.iso>
- *   wbfstool info <in.wbfs>
- *   wbfstool verify <in.wbfs>
- *   wbfstool hash <in.wbfs|in.iso>
+ *   wbfstool create-ciso [--keys <file>] <in.iso> <out.ciso>
+ *   wbfstool extract <in.wbfs|in.ciso> <out.iso>
+ *   wbfstool info <in.wbfs|in.ciso>
+ *   wbfstool verify <in.wbfs|in.ciso>
+ *   wbfstool hash <in.wbfs|in.ciso|in.iso>
  *
  * A WBFS file is a WBFS partition holding one disc (as libwbfs and wit
  * make them): hd sectors of 512 bytes, WBFS blocks of 2 MiB.
@@ -23,6 +26,14 @@
  * common key). The rest (padding, the unused part of each partition)
  * comes back as zeros: a WBFS gives back a "scrubbed" image, not the
  * original disc. It plays the same.
+ *
+ * A CISO (Dolphin's CISOBlob reads it), little-endian: "CISO", u32 block
+ * size (2 MiB here), then a byte per block (0x7FF8 of them): 1 when it's
+ * kept; from 0x8000 the kept blocks in order. The blocks a GameCube disc
+ * uses are found from its header, apploader, main.dol, file table and
+ * files (no key needed: GameCube discs aren't encrypted); a Wii disc's as
+ * for WBFS. A GameCube CISO extracts to a full GameCube disc (1,459,978,240
+ * bytes).
  *
  * --split: in pieces of 4 GiB - 32 KiB, for FAT32: x.wbfs, x.wbf1, ...
  * (--split-size: pieces of another size, a multiple of 32 KiB)
@@ -52,6 +63,9 @@ const char *g_prog = "wbfstool";
 #define SINGLE_SIZE (143432ull * 0x8000)        /* 4,699,979,776 */
 #define DUAL_SIZE 8511160320ull
 #define SPLIT_SIZE (0x100000000ull - 0x8000)
+#define GC_SIZE 1459978240ull
+#define CISO_HEADER 0x8000u
+#define CISO_MAP (CISO_HEADER - 8)
 
 /* ---------------------------------------------------------------- a WBFS, maybe in pieces */
 
@@ -111,19 +125,53 @@ typedef struct {
     u64 blk;
     u32 per_disc;       /* blocks per disc (table entries) */
     u8 header[0x100];
-    u16 *wlba;
+    u16 *wlba;          /* WBFS: the block holding each disc block */
+    u64 *loc;           /* where each disc block is in the file(s); 0: not kept */
+    int ciso;
     u32 used, last;     /* blocks used, the last disc block used + 1 */
     u64 disc_size;
 } wbfs_t;
+
+/* the size of the disc a scrubbed file holds (it isn't recorded) */
+static u64 disc_size_of(const u8 *header, u64 blk, u32 last)
+{
+    u64 start = (u64)(last ? last - 1 : 0) * blk;   /* where the last block starts */
+    if (be32(header + 0x1C) == GC_MAGIC && start < GC_SIZE) return GC_SIZE;
+    if (be32(header + 0x18) == WII_MAGIC || last == 0)
+        return start < SINGLE_SIZE ? SINGLE_SIZE : start < DUAL_SIZE ? DUAL_SIZE : (u64)DISC_MAX_SECS * 0x8000;
+    return (u64)last * blk;
+}
+
+static void ciso_open(wbfs_t *w, const char *path)
+{
+    u8 *h = xmalloc(CISO_HEADER);
+    if (w->m.total < CISO_HEADER) die("%s: a CISO file shorter than its header", path);
+    multi_read(&w->m, 0, h, CISO_HEADER);
+    w->ciso = 1;
+    w->blk = (u64)h[4] | (u64)h[5] << 8 | (u64)h[6] << 16 | (u64)h[7] << 24;
+    if (w->blk < 0x8000 || w->blk > (1u << 30) || (w->blk & (w->blk - 1)))
+        die("%s isn't a GameCube/Wii CISO file (block size %llu; a PSP CSO? csotool handles those)", path, (unsigned long long)w->blk);
+    w->blk_shift = __builtin_ctzll(w->blk);
+    w->per_disc = CISO_MAP;
+    w->loc = xcalloc(CISO_MAP, sizeof(u64));
+    for (u32 i = 0; i < CISO_MAP; i++) {
+        if (h[8 + i] > 1) die("%s: a broken CISO block map (entry %u is %u)", path, i, h[8 + i]);
+        if (h[8 + i]) { w->loc[i] = CISO_HEADER + (u64)w->used * w->blk; w->used++; w->last = i + 1; }
+    }
+    free(h);
+    if (w->loc[0]) multi_read(&w->m, w->loc[0], w->header, (size_t)min64(0x100, w->m.total - w->loc[0]));
+    w->disc_size = disc_size_of(w->header, w->blk, w->last);
+}
 
 static void wbfs_open(wbfs_t *w, const char *path)
 {
     memset(w, 0, sizeof *w);
     multi_open(&w->m, path);
     u8 h[16];
-    if (w->m.total < 512) die("%s isn't a WBFS file", path);
+    if (w->m.total < 16) die("%s isn't a WBFS or CISO file", path);
     multi_read(&w->m, 0, h, 16);
-    if (memcmp(h, "WBFS", 4)) die("%s isn't a WBFS file", path);
+    if (!memcmp(h, "CISO", 4)) { ciso_open(w, path); return; }
+    if (memcmp(h, "WBFS", 4) || w->m.total < 512) die("%s isn't a WBFS or CISO file", path);
     w->hd_secs = be32(h + 4); w->hd_shift = h[8]; w->blk_shift = h[9];
     if (w->hd_shift < 9 || w->hd_shift > 16 || w->blk_shift < 15 || w->blk_shift > 30)
         die("%s: a broken WBFS head", path);
@@ -134,22 +182,30 @@ static void wbfs_open(wbfs_t *w, const char *path)
     u8 *t = xmalloc((size_t)w->per_disc * 2);
     multi_read(&w->m, (1ull << w->hd_shift) + 0x100, t, (size_t)w->per_disc * 2);
     w->wlba = xcalloc(w->per_disc, 2);
+    w->loc = xcalloc(w->per_disc, sizeof(u64));
     for (u32 i = 0; i < w->per_disc; i++) {
         w->wlba[i] = be16(t + 2 * i);
+        w->loc[i] = (u64)w->wlba[i] * w->blk;
         if (w->wlba[i]) { w->used++; w->last = i + 1; }
     }
     free(t);
-    u64 end = (u64)(w->last ? w->last - 1 : 0) * w->blk;   /* where the last block starts */
-    w->disc_size = end < SINGLE_SIZE ? SINGLE_SIZE : end < DUAL_SIZE ? DUAL_SIZE : (u64)DISC_MAX_SECS * 0x8000;
+    w->disc_size = disc_size_of(w->header, w->blk, w->last);
 }
 
 /* the disc's bytes [off, off + len) (within one block); zeros where nothing is kept */
 static void wbfs_read(wbfs_t *w, u64 off, u8 *buf, size_t len)
 {
     u64 b = off >> w->blk_shift;
-    u16 e = b < w->per_disc ? w->wlba[b] : 0;
+    u64 e = b < w->per_disc ? w->loc[b] : 0;
     if (!e) { memset(buf, 0, len); return; }
-    multi_read(&w->m, (u64)e * w->blk + (off & (w->blk - 1)), buf, len);
+    u64 at = e + (off & (w->blk - 1));
+    if (w->ciso && at + len > w->m.total) {   /* (a last block some tools write short) */
+        size_t have = at < w->m.total ? (size_t)(w->m.total - at) : 0;
+        if (have) multi_read(&w->m, at, buf, have);
+        memset(buf + have, 0, len - have);
+        return;
+    }
+    multi_read(&w->m, at, buf, len);
 }
 
 /* ---------------------------------------------------------------- which sectors a Wii disc uses */
@@ -264,11 +320,44 @@ static void do_partition(disc_t *d, u64 po)
     free(p.enc); free(p.dec);
 }
 
-static void disc_usage(disc_t *d)
+/* a GameCube disc: header, apploader, main.dol, file table, files */
+static void gc_usage(disc_t *d)
+{
+    u8 b[0x440];
+    rd(d, 0, b, sizeof b);
+    mark(d, 0, 0x2440);                        /* header, bi2 */
+    u64 dol = be32(b + 0x420), fst = be32(b + 0x424), fst_size = be32(b + 0x428);
+    u8 apl[0x20];
+    rd(d, 0x2440, apl, sizeof apl);
+    u64 apl_size = 0x20ull + be32(apl + 0x14) + be32(apl + 0x18);
+    if (apl_size < (16u << 20)) mark(d, 0x2440, apl_size);
+    else warnx("an odd apploader size: not kept");
+    if (dol + 0x100 <= d->size) {
+        u8 dh[0x100]; rd(d, dol, dh, sizeof dh);
+        u64 end = 0x100;
+        for (int i = 0; i < 18; i++) {
+            u64 o = be32(dh + 4 * i), s = be32(dh + 0x90 + 4 * i);
+            if (s && o + s > end && o + s < (64u << 20)) end = o + s;
+        }
+        mark(d, dol, end);
+    }
+    if (fst_size && fst_size < (64u << 20) && fst + fst_size <= d->size) {
+        u8 *f = xmalloc(fst_size);
+        rd(d, fst, f, fst_size);
+        mark(d, fst, fst_size);
+        fst_t t;
+        fst_parse(&t, f, fst_size, 0);
+        for (size_t i = 0; i < t.n; i++) if (t.v[i].off < d->size) mark(d, t.v[i].off, min64(t.v[i].size, d->size - t.v[i].off));
+        fst_free(&t); free(f);
+    }
+}
+
+static void disc_usage(disc_t *d, int gc_ok)
 {
     u8 h[0x100];
     rd(d, 0, h, sizeof h);
-    if (be32(h + 0x18) != WII_MAGIC) die("not a Wii disc (WBFS holds Wii discs only)");
+    if (gc_ok && be32(h + 0x1C) == GC_MAGIC) { gc_usage(d); return; }
+    if (be32(h + 0x18) != WII_MAGIC) die(gc_ok ? "not a GameCube or Wii disc" : "not a Wii disc (WBFS holds Wii discs only)");
     mark(d, 0, 0x100);
     u8 pt[0x20];
     rd(d, 0x40000, pt, sizeof pt);
@@ -300,7 +389,7 @@ static int cmd_create(const char *in, const char *out, u64 split, const char *ke
     if (d.size > (u64)DISC_MAX_SECS * 0x8000) die("%s is bigger than a Wii disc", in);
     d.nsec = (u32)div_up(d.size, BLOCK_TOTAL_SIZE);
     d.used = xcalloc(DISC_MAX_SECS, 1);
-    disc_usage(&d);
+    disc_usage(&d, 0);
     u32 per_disc = DISC_MAX_SECS / SECS_PER_BLOCK;
     u16 *wlba = xcalloc(per_disc, 2);
     u32 n = 0;
@@ -391,7 +480,7 @@ static int cmd_extract(const char *in, const char *out)
     for (u64 off = 0; off < w.disc_size; off += w.blk) {
         size_t len = (size_t)min64(w.blk, w.disc_size - off);
         u64 b = off >> w.blk_shift;
-        if (b < w.per_disc && w.wlba[b]) {
+        if (b < w.per_disc && w.loc[b]) {
             wbfs_read(&w, off, buf, len);
             if (pwrite_all(fd, buf, len, off)) die("can't write %s: %s", part, strerror(errno));
         }
@@ -410,7 +499,7 @@ static int cmd_hash(const char *in)
 {
     size_t l = strlen(in);
     int is_wbfs = 0;
-    { int fd = open(in, O_RDONLY); u8 m[4] = { 0 }; if (fd >= 0) { if (pread(fd, m, 4, 0) != 4) m[0] = 0; close(fd); } is_wbfs = !memcmp(m, "WBFS", 4); }
+    { int fd = open(in, O_RDONLY); u8 m[4] = { 0 }; if (fd >= 0) { if (pread(fd, m, 4, 0) != 4) m[0] = 0; close(fd); } is_wbfs = !memcmp(m, "WBFS", 4) || !memcmp(m, "CISO", 4); }
     (void)l;
     wbfs_t w; int fd = -1; u64 size;
     if (is_wbfs) { wbfs_open(&w, in); size = w.disc_size; }
@@ -443,16 +532,37 @@ static int cmd_info(const char *in)
     wbfs_t w; wbfs_open(&w, in);
     char id[7] = { 0 }, title[65] = { 0 };
     memcpy(id, w.header, 6); memcpy(title, w.header + 0x20, 64);
-    printf("format\twbfs\nplatform\t%s\ngame_id\t%s\ntitle\t%s\n", be32(w.header + 0x18) == WII_MAGIC ? "wii" : "unknown", id, title);
+    printf("format\t%s\nplatform\t%s\ngame_id\t%s\ntitle\t%s\n", w.ciso ? "ciso" : "wbfs",
+           be32(w.header + 0x18) == WII_MAGIC ? "wii" : be32(w.header + 0x1C) == GC_MAGIC ? "gamecube" : "unknown", id, title);
     printf("disc_number\t%u\nrevision\t%u\n", w.header[6], w.header[7]);
     printf("pieces\t%d\nfile_size\t%llu\nblock_size\t%llu\nblocks_used\t%u\n", w.m.n, (unsigned long long)w.m.total, (unsigned long long)w.blk, w.used);
     printf("iso_size\t%llu\n", (unsigned long long)w.disc_size);
     return 0;
 }
 
+static int ciso_verify(wbfs_t *w, const char *in)
+{
+    int bad = 0;
+    if (!w->used) { fprintf(stderr, "wbfstool: %s keeps no blocks\n", in); bad = 1; }
+    else if (w->m.total < CISO_HEADER + (u64)(w->used - 1) * w->blk + 1) {
+        fprintf(stderr, "wbfstool: %s is cut short: %llu bytes for %u blocks of %llu\n", in, (unsigned long long)w->m.total, w->used, (unsigned long long)w->blk);
+        bad = 1;
+    }
+    if (!bad && be32(w->header + 0x18) != WII_MAGIC && be32(w->header + 0x1C) != GC_MAGIC) { fprintf(stderr, "wbfstool: the disc header isn't a GameCube or Wii disc's\n"); bad = 1; }
+    if (!bad) {
+        u8 *buf = xmalloc(w->blk);
+        for (u32 i = 0; i < w->per_disc; i++)
+            if (w->loc[i]) wbfs_read(w, (u64)i * w->blk, buf, (size_t)min64(w->blk, w->m.total - w->loc[i]));
+        free(buf);
+    }
+    if (!bad) printf("ok\n");
+    return bad;
+}
+
 static int cmd_verify(const char *in)
 {
     wbfs_t w; wbfs_open(&w, in);
+    if (w.ciso) return ciso_verify(&w, in);
     int bad = 0;
     if ((u64)w.hd_secs << w.hd_shift != w.m.total) {
         fprintf(stderr, "wbfstool: the head says %llu bytes, the file%s %llu (cut short, or a piece missing?)\n",
@@ -480,16 +590,70 @@ static int cmd_verify(const char *in)
     return bad;
 }
 
+static int cmd_create_ciso(const char *in, const char *out, const char *keys)
+{
+    disc_t d; memset(&d, 0, sizeof d);
+    d.keys_path = keys;
+    d.fd = open(in, O_RDONLY);
+    if (d.fd < 0) die("can't open %s: %s", in, strerror(errno));
+    struct stat st; fstat(d.fd, &st);
+    d.size = (u64)st.st_size;
+    if (d.size > (u64)DISC_MAX_SECS * 0x8000) die("%s is bigger than a Wii disc", in);
+    d.nsec = (u32)div_up(d.size, BLOCK_TOTAL_SIZE);
+    d.used = xcalloc(DISC_MAX_SECS, 1);
+    disc_usage(&d, 1);
+    u32 nblk = (u32)div_up(d.size, BLOCK);
+    u8 *h = xcalloc(CISO_HEADER, 1);
+    memcpy(h, "CISO", 4); h[4] = (u8)BLOCK; h[5] = (u8)(BLOCK >> 8); h[6] = (u8)(BLOCK >> 16); h[7] = (u8)(BLOCK >> 24);
+    u32 n = 0;
+    for (u32 b = 0; b < nblk; b++) {
+        int u = 0;
+        for (u32 s = b * SECS_PER_BLOCK; s < (b + 1) * SECS_PER_BLOCK && s < d.nsec; s++) u |= d.used[s];
+        if (u) { h[8 + b] = 1; n++; }
+    }
+    char *part = xmalloc(strlen(out) + 6); sprintf(part, "%s.part", out);
+    int fd = open(part, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) die("can't write %s: %s", part, strerror(errno));
+    if (pwrite_all(fd, h, CISO_HEADER, 0)) die("can't write %s: %s", part, strerror(errno));
+    u8 *buf = xmalloc(BLOCK), *a = xmalloc(BLOCK);
+    u64 pos = CISO_HEADER;
+    for (u32 b = 0; b < nblk; b++) {
+        if (!h[8 + b]) continue;
+        u64 off = (u64)b * BLOCK;
+        size_t len = (size_t)min64(BLOCK, d.size - off);
+        rd(&d, off, buf, len);
+        if (len < BLOCK) memset(buf + len, 0, BLOCK - len);
+        if (pwrite_all(fd, buf, BLOCK, pos)) die("can't write %s: %s", part, strerror(errno));
+        pos += BLOCK;
+    }
+    /* read back: every kept block is the disc's */
+    pos = CISO_HEADER;
+    for (u32 b = 0; b < nblk; b++) {
+        if (!h[8 + b]) continue;
+        u64 off = (u64)b * BLOCK;
+        size_t len = (size_t)min64(BLOCK, d.size - off);
+        rd(&d, off, buf, len);
+        if (pread_all(fd, a, len, pos) || memcmp(a, buf, len)) die("block %u didn't read back the same: the CISO is not kept", b);
+        pos += BLOCK;
+    }
+    if (fsync(fd) || close(fd)) die("can't write %s: %s", part, strerror(errno));
+    if (rename(part, out)) die("can't rename %s: %s", part, strerror(errno));
+    fprintf(stderr, "%u of %u blocks kept (%llu MiB)\n", n, nblk, (unsigned long long)(pos >> 20));
+    free(h); free(buf); free(a); free(part);
+    return 0;
+}
+
 static void usage(void)
 {
     fputs("Usage: wbfstool create [--split | --split-size <bytes>] [--keys <file>] <in.iso> <out.wbfs>\n"
-          "       wbfstool extract <in.wbfs> <out.iso>\n"
-          "       wbfstool info|verify <in.wbfs>\n"
-          "       wbfstool hash <in.wbfs|in.iso>\n"
-          "Wii discs in WBFS files (USB loaders, Dolphin). Only the blocks the game uses\n"
-          "are kept: extracting gives a scrubbed image (the rest zeros), not the original.\n"
-          "create needs the Wii common key: --keys, $CURATOR_WII_KEYS or\n"
-          "~/.config/curator/wii-keys.bin.\n", stderr);
+          "       wbfstool create-ciso [--keys <file>] <in.iso> <out.ciso>\n"
+          "       wbfstool extract <in.wbfs|in.ciso> <out.iso>\n"
+          "       wbfstool info|verify <in.wbfs|in.ciso>\n"
+          "       wbfstool hash <in.wbfs|in.ciso|in.iso>\n"
+          "Wii discs in WBFS files, GameCube/Wii discs in CISO files (USB loaders,\n"
+          "Nintendont, Dolphin). Only the blocks the game uses are kept: extracting gives\n"
+          "a scrubbed image (the rest zeros), not the original. A Wii disc needs the Wii\n"
+          "common key: --keys, $CURATOR_WII_KEYS or ~/.config/curator/wii-keys.bin.\n", stderr);
     exit(2);
 }
 
@@ -510,6 +674,12 @@ int main(int argc, char **argv)
         }
         if (argc - i != 2) usage();
         return cmd_create(argv[i], argv[i + 1], split, keys);
+    }
+    if (!strcmp(c, "create-ciso")) {
+        const char *keys = NULL; int i = 2;
+        if (i + 1 < argc && !strcmp(argv[i], "--keys")) { keys = argv[i + 1]; i += 2; }
+        if (argc - i != 2) usage();
+        return cmd_create_ciso(argv[i], argv[i + 1], keys);
     }
     if (!strcmp(c, "extract") && argc == 4) return cmd_extract(argv[2], argv[3]);
     if (!strcmp(c, "info") && argc == 3) return cmd_info(argv[2]);

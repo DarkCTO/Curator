@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # curator-tool-name: Disc images
-# curator-tool-desc: Compress disc games: CD/DVD/Dreamcast images to CHD, GameCube/Wii to RVZ, Wii U to WUX, and back; Wii to WBFS
+# curator-tool-desc: Compress disc games: CD/DVD/Dreamcast images to CHD, GameCube/Wii to RVZ, Wii U to WUX, and back; WBFS/CISO/CSO for consoles
 #
 # tui.sh - menu for disc.sh.
 #
 #   Compress    a folder (or one image): .cue/.bin, .gdi and .iso become
-#               CHD, GameCube and Wii images (and WBFS) RVZ, Wii U .wud
+#               CHD, GameCube and Wii images (and WBFS/CISO) RVZ, PSP
+#               .cso CHD, Wii U .wud
 #               WUX; previewed first; each original is deleted only once
 #               the new file checks out
 #   Decompress  .chd/.rvz/.wux back to the images they were, byte for byte
-#               (a .wbfs to its scrubbed .iso)
-#   WBFS        Wii games to .wbfs for a USB loader on a Wii (copies)
-#   Verify      read .chd/.rvz/.wux/.wbfs files all through and check them
+#               (a .wbfs/.ciso to its scrubbed .iso, a .cso to .iso)
+#   Consoles    copies for real consoles: WBFS (Wii USB loaders), CISO
+#               (Nintendont, GameCube/Wii loaders), CSO (PSP)
+#   Verify      read .chd/.rvz/.wux/.wbfs/.ciso/.cso files through, check them
 #   Info        what one image holds
 #   Setup       games folder, the Wii key, logs
 #
@@ -143,7 +145,7 @@ pick_target() {
 convert_screen() {   # convert_screen compress|decompress
     local cmd="$1" title re t extra="" mode=""
     local -a opts=()
-    if [ "$cmd" = compress ]; then title="Compress"; re='\.(cue|gdi|iso|gcm|wud|wbfs)$'; else title="Decompress"; re='\.(chd|rvz|wux|wbfs)$'; fi
+    if [ "$cmd" = compress ]; then title="Compress"; re='\.(cue|gdi|iso|gcm|wud|wbfs|ciso|cso)$'; else title="Decompress"; re='\.(chd|rvz|wux|wbfs|ciso|cso)$'; fi
     t="$(pick_target "$title" "$re")" || return
     if [ "$cmd" = compress ]; then
         mode="$(tui_menu "$title" "A .iso that isn't GameCube/Wii becomes a CD CHD, or a DVD one when it's a PSP disc or bigger than a CD. PS2 discs can be either (Redump's list says which)." \
@@ -172,15 +174,45 @@ wbfs_screen() {
     run_job "WBFS" wbfs "$DISC_SH" wbfs "${opts[@]+"${opts[@]}"}" "$t"
 }
 
+export_screen() {   # export_screen ciso|cso
+    local fmt="$1" t title re note
+    if [ "$fmt" = ciso ]; then
+        title="CISO"; re='\.(iso|gcm|rvz)$'
+        note="Each .ciso goes next to its image, which is kept: a CISO holds only the blocks the game uses. A Wii disc needs the Wii common key (Setup)."
+    else
+        title="CSO"; re='\.(iso|chd)$'
+        note="Each .cso goes next to its image, which is kept. CSO is lossless (Deflate): it can be turned back into the exact disc."
+    fi
+    t="$(pick_target "$title" "$re")" || return
+    show_output "$title: what would be done" "$DISC_SH" "$fmt" -n "$t"
+    tui_yesno "$title" "Go ahead? $note" || return
+    run_job "$title" "$fmt" "$DISC_SH" "$fmt" "$t"
+}
+
+consoles_screen() {
+    local choice
+    while true; do
+        choice="$(tui_menu "Consoles" "Copies of your games in the formats real consoles' loaders read. The originals are kept." \
+            "WBFS" "Wii: USB Loader GX, WiiFlow (only the blocks the game uses)" \
+            "CISO" "GameCube and Wii: Nintendont, USB loaders (only the blocks used)" \
+            "CSO"  "PSP with custom firmware (lossless, Deflate)")" || return
+        case "$choice" in
+            WBFS) wbfs_screen ;;
+            CISO) export_screen ciso ;;
+            CSO)  export_screen cso ;;
+        esac
+    done
+}
+
 verify_screen() {
     local t
-    t="$(pick_target "Verify" '\.(chd|rvz|wux|wbfs)$')" || return
+    t="$(pick_target "Verify" '\.(chd|rvz|wux|wbfs|ciso|cso)$')" || return
     run_job "Verify" verify "$DISC_SH" verify "$t"
 }
 
 info_screen() {
     local f
-    f="$(browse_file "Info" "$(games_dir)" '\.(chd|rvz|wux|wbfs|iso|gcm|wud|cue|gdi)$')" || return
+    f="$(browse_file "Info" "$(games_dir)" '\.(chd|rvz|wux|wbfs|ciso|cso|iso|gcm|wud|cue|gdi)$')" || return
     show_output "$(basename "$f")" "$DISC_SH" info "$f"
 }
 
@@ -199,7 +231,7 @@ setup_screen() {
         choice="$(tui_menu "Setup" "Settings: $(tui_tilde "$CONF")" \
             "folder" "Games folder (where the pickers start): $(tui_tilde "$(games_dir)")" \
             "keep"   "Keep the originals after converting: $([ "$KEEP" -eq 1 ] && echo yes || echo "no (deleted once checked)")" \
-            "wiikey" "Wii common key (to compress Wii images, make WBFS): $([ -s "$WII_KEY" ] && echo "set" || echo "not set")" \
+            "wiikey" "Wii common key (to compress Wii images, make WBFS/CISO): $([ -s "$WII_KEY" ] && echo "set" || echo "not set")" \
             "logs"   "Logs of past runs")" || return
         case "$choice" in
             folder) d="$(tui_pick_dir "Your games folder" "$(games_dir)")" && { GAMES_DIR="$d"; save_settings; } ;;
@@ -219,13 +251,13 @@ main() {
 Games folder: $(tui_tilde "$(games_dir)")" \
             "Compress"   "Disc images to CHD / RVZ / WUX (previewed first)" \
             "Decompress" "CHD / RVZ / WUX back to the original images" \
-            "WBFS"       "Wii games to WBFS for a USB loader on a Wii (copies)" \
-            "Verify"     "Read CHD / RVZ / WUX / WBFS files through and check them" \
+            "Consoles"   "Copies for real consoles: WBFS, CISO (Wii/GameCube), CSO (PSP)" \
+            "Verify"     "Read CHD / RVZ / WUX / WBFS / CISO / CSO files through and check them" \
             "Info"       "What an image holds" \
             "Setup"      "Games folder, keep originals, Wii key, logs")" || break
         case "$choice" in
             Compress)   convert_screen compress ;;
-            WBFS)       wbfs_screen ;;
+            Consoles)   consoles_screen ;;
             Decompress) convert_screen decompress ;;
             Verify)     verify_screen ;;
             Info)       info_screen ;;

@@ -3,10 +3,11 @@
  * generator (LFG), runs of zeroes, and for Wii an encrypted, hashed data
  * partition (made-up keys). No game data.
  *
- *   mkdisc gc <out.iso>
+ *   mkdisc gc <out.iso> [big]
  *   mkdisc wii <out.iso> <common key file to write> [big]
- * big: an 80 MiB Wii disc whose files leave whole 2 MiB stretches unused
- * (for wbfs_test.sh: a WBFS keeps only what's used).
+ * big: an 80 MiB Wii disc (a 40 MiB GameCube one) whose files leave whole
+ * 2 MiB stretches unused, with an apploader and main.dol (for
+ * wbfs_test.sh: a WBFS or CISO keeps only what's used).
  */
 #include "../src/rvztool/common.h"
 
@@ -99,10 +100,12 @@ static void write_file(const char *path, const u8 *d, size_t n)
 int main(int argc, char **argv)
 {
     if (argc >= 3 && !strcmp(argv[1], "gc")) {
-        u64 size = 6u * 1024 * 1024 + 0x5000;
+        int big = argc >= 4 && !strcmp(argv[3], "big");
+        u64 size = big ? 40u * 1024 * 1024 + 0x5000 : 6u * 1024 * 1024 + 0x5000;
         u8 *d = xcalloc(1, size);
-        file_t files[] = {{0x20000, 0x23456, 0}, {0x50000, 0x18000, 1}, {0x100123 & ~3ull, 0x1001, 0}, {0x180000, 0x2345, 1}};
-        build_fs(d, size, 0x10000, files, 4, 0, 0x300000, 0x400000);
+        file_t files[] = {{0x20000, 0x23456, 0}, {0x50000, 0x18000, 1}, {0x100123 & ~3ull, 0x1001, 0}, {0x180000, 0x2345, 1},
+                          {0x1000000, 0x234560, 0}, {0x2400000, 0x1000, 1}};
+        build_fs(d, size, 0x10000, files, big ? 6 : 4, 0, 0x300000, 0x400000);
         memset(d, 0, 0x440);
         memcpy(d, "GTSE01", 6);
         d[6] = 0;
@@ -111,8 +114,16 @@ int main(int argc, char **argv)
         strcpy((char *)d + 0x20, "Curator Test Disc (GameCube)");
         put32(d + 0x424, 0x10000);
         /* (FST size fields were set by build_fs before the header was cleared) */
-        put32(d + 0x428, 12 * 5 + 40);
-        put32(d + 0x42C, 12 * 5 + 40);
+        put32(d + 0x428, big ? 12 * 7 + 60 : 12 * 5 + 40);
+        put32(d + 0x42C, big ? 12 * 7 + 60 : 12 * 5 + 40);
+        if (big) {   /* an apploader (0x1000 bytes) and a main.dol at 0x8000 */
+            memset(d + 0x2440, 0, 0x20);
+            put32(d + 0x2440 + 0x14, 0x1000);
+            put32(d + 0x420, 0x8000);
+            memset(d + 0x8000, 0, 0x100);
+            put32(d + 0x8000, 0x100);
+            put32(d + 0x8000 + 0x90, 0x2000);
+        }
         write_file(argv[2], d, size);
         return 0;
     }

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# tests/wbfs_test.sh - wbfstool and disc.sh's WBFS on a synthetic 80 MiB
-# Wii disc (tests/mkdisc.c: an encrypted partition with files, an
-# apploader and main.dol, stretches no file uses; a made-up key): no game
-# data, no real keys. A reader written from Dolphin's WbfsBlob.cpp (in
-# Python, below) checks the WBFS files independently. Everything happens
+# tests/wbfs_test.sh - wbfstool and disc.sh's WBFS and CISO on a synthetic
+# 80 MiB Wii disc and 40 MiB GameCube disc (tests/mkdisc.c: files, an
+# apploader and main.dol, stretches no file uses; for Wii an encrypted
+# partition and a made-up key): no game data, no real keys. Readers written
+# from Dolphin's WbfsBlob.cpp and CISOBlob.cpp (in Python, below) check the
+# files independently. Everything happens
 # in a temp folder; HOME and XDG_* point there.
 set -uo pipefail
 T="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
@@ -22,7 +23,7 @@ B="$T/bin/wbfstool"; R="$T/bin/rvztool"; SH="$T/disc.sh"
 cd "$W"
 cc -O2 -std=c11 -D_DEFAULT_SOURCE -I"$T/src/rvztool" "$T/tests/mkdisc.c" "$T/src/rvztool/lfg.c" "$T/src/rvztool/wii.c" -lcrypto -o mkdisc
 ./mkdisc wii wii.iso key.bin big > /dev/null
-./mkdisc gc gc.iso > /dev/null
+./mkdisc gc gc.iso big > /dev/null
 
 # blocks <a> <b> - per 2 MiB of a: "=" b has the same, "0" b has zeros, "X" anything else
 blocks() { python3 -I - "$1" "$2" <<'EOF'
@@ -52,6 +53,21 @@ o = sys.stdout.buffer
 for i in range((size + blk - 1) // blk):
     n = min(blk, size - i * blk)
     o.write(data[t[i] * blk: t[i] * blk + n] if t[i] else bytes(n))
+EOF
+}
+
+# dolphin_ciso <ciso> <size> - the disc as Dolphin's CISOFileReader gives it
+dolphin_ciso() { python3 -I - "$1" "$2" <<'EOF'
+import struct, sys
+data = open(sys.argv[1], "rb").read(); size = int(sys.argv[2])
+assert data[:4] == b"CISO"
+bs = struct.unpack_from("<I", data, 4)[0]; m = data[8:0x8000]; idx = []; c = 0
+for b in m:
+    idx.append(c if b == 1 else None); c += b == 1
+o = sys.stdout.buffer
+for i in range((size + bs - 1) // bs):
+    n = min(bs, size - i * bs)
+    o.write(data[0x8000 + idx[i] * bs: 0x8000 + idx[i] * bs + n] if idx[i] is not None else bytes(n))
 EOF
 }
 
@@ -89,6 +105,23 @@ check "a missing piece: verify fails" not "$B" verify pc/w.wbfs
 cp w.wbfs broken.wbfs; printf '\xff\xff' | dd of=broken.wbfs bs=1 seek=$((512 + 256)) conv=notrunc 2>/dev/null
 check "a block number past the end: verify fails" not "$B" verify broken.wbfs
 
+echo "== CISO"
+check "GameCube: create (no key needed)" "$B" create-ciso gc.iso g.ciso
+check "verify" "$B" verify g.ciso
+check "info: GameCube" sh -c "'$B' info g.ciso | grep -q 'platform	gamecube'"
+check "extract" "$B" extract g.ciso gx.iso
+check "a full GameCube disc" test "$(stat -c %s gx.iso)" -eq 1459978240
+map="$(blocks gc.iso gx.iso)"
+check "the used blocks are the disc's, the rest zeros ($map)" test "$map" = "=0000000==00000000=00"
+check "Dolphin's reading is the extracted disc" test "$(dolphin_ciso g.ciso 1459978240 | sha1sum | cut -d' ' -f1)" = "$(sha1sum < gx.iso | cut -d' ' -f1)"
+check "Wii: create" "$B" create-ciso --keys key.bin wii.iso w.ciso
+check "Wii: the same disc as the WBFS's" test "$("$B" hash w.ciso)" = "$("$B" hash w.wbfs)"
+check "Wii: Dolphin's reading" test "$(dolphin_ciso w.ciso 4699979776 | sha1sum | cut -d' ' -f1)" = "$(sha1sum < x.iso | cut -d' ' -f1)"
+head -c $(( $(stat -c %s g.ciso) - 3000000 )) g.ciso > cut.ciso
+check "a cut-short CISO fails verify" not "$B" verify cut.ciso
+cp g.ciso bad.ciso; printf '\x07' | dd of=bad.ciso bs=1 seek=20 conv=notrunc 2>/dev/null
+check "a broken block map fails" not "$B" verify bad.ciso
+
 echo "== the scrubbed disc in RVZ"
 check "RVZ of it" "$R" compress --keys key.bin x.iso x.rvz
 check "verify (scrubbed groups aren't damage)" sh -c "'$R' verify x.rvz | grep -q '^scrubbed_groups'"
@@ -117,6 +150,16 @@ mkdir f; cp w.wbfs f/Game.wbfs
 check "compress a WBFS: to RVZ" grep -q '^1 compressed, 0 skipped, 0 failed' log.txt
 check "compress a WBFS: only the RVZ left" test "$(ls f)" = Game.rvz
 check "its RVZ is the scrubbed disc" test "$("$R" hash f/Game.rvz | grep sha1)" = "$("$B" hash w.wbfs | grep sha1)"
+mkdir c; cp gc.iso c/Cube.iso; cp wii.iso c/Game.iso; echo x > c/Other.iso
+"$SH" ciso c > log.txt
+check "ciso: GameCube and Wii made" grep -q '^2 made, 1 skipped, 0 failed' log.txt
+check "ciso: the same as wbfstool's" sh -c 'cmp -s c/Cube.ciso g.ciso && cmp -s c/Game.ciso w.ciso'
+check "ciso: the originals kept" test -f c/Cube.iso
+mkdir k; mv c/Cube.ciso k/
+"$SH" compress k > log.txt
+check "compress a CISO: to RVZ" grep -q '^1 compressed, 0 skipped, 0 failed' log.txt
+check "its RVZ is the scrubbed disc" test "$("$R" hash k/Cube.rvz | grep sha1)" = "$("$B" hash g.ciso | grep sha1)"
+check "verify (CISO)" "$SH" verify c/Game.ciso
 mkdir h; cp pc/w.wbfs h/Game.wbfs; tail -c +4194305 w.wbfs > h/Game.wbf1
 "$SH" decompress h > log.txt
 check "decompress a WBFS in pieces: to .iso" grep -q '^1 decompressed, 0 skipped, 0 failed' log.txt

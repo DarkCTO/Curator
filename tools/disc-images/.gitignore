@@ -17,3 +17,5 @@
 *.wux
 *.wbfs
 *.wbf[1-9]
+*.ciso
+*.cso
