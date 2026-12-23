@@ -1,0 +1,11 @@
+# The eXo collections this converter knows, tab-separated:
+#   PACK     the collection's folder under eXo/ (eXo/eXoWin3x)
+#   CONFIGS  its folder of game configurations (eXo/eXoWin3x/!win3x): one
+#            folder per game, with the game's dosbox.conf and its launcher
+#            "<Game (year)>.bat"; the game itself is eXo/<PACK>/<Game (year)>.zip
+#   SYSTEM   ES-DE's system for its games (the games folder's subfolder)
+#   LABEL    shown in menus
+# Adding a collection with the same layout (eXoDOS: !dos, system dos) is one
+# line here, plus a "curator-esde-system" line in tui.sh; only eXoWin3x has
+# been tried so far.
+eXoWin3x	!win3x	windows3x	eXoWin3x - Windows 3.x games

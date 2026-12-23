@@ -21,7 +21,9 @@
 # extension the system accepts. With --tool <tui.sh>, a game tool that
 # makes playable files (tui.sh --playable: the Switch's base game, update
 # and DLC merged once and cached) is asked for one first, through
-# esde-launch.sh --prepare, like the ES-DE entries do.
+# esde-launch.sh --prepare, like the ES-DE entries do. A game that is a
+# Curator launcher (a script saying "# curator-launcher:", which starts
+# the game itself: an eXo game in rust-dos) is run as it is.
 #
 #   --list          the system's commands: "<n><TAB><label><TAB>ready|missing
 #                   <TAB><note>" (the one used marked with * in <note>)
@@ -59,6 +61,12 @@ set -- "${ARGS[@]}"
 [ $# -ge 1 ] || { usage >&2; exit 1; }
 SYS="$1"; shift
 [ "$LIST" -eq 1 ] || [ $# -ge 1 ] || { echo "No game file given." >&2; exit 1; }
+# a game that is a Curator launcher (it starts itself: an eXo game in
+# rust-dos, say) is run as it is
+if [ "$LIST" -eq 0 ] && [ -f "$1" ] && head -n 5 "$1" 2>/dev/null | grep -q '^# curator-launcher:'; then
+    [ "$DRY" -eq 1 ] && { echo "Would run: bash $1"; exit 0; }
+    exec bash "$1"
+fi
 HOME_DIR="$(esde_expand "$HOME_DIR")"; APP_DIR="$(esde_expand "$APP_DIR")"
 TMPD="$(mktemp -d)"; trap 'rm -rf "$TMPD"' EXIT
 esde_resources || exit 1

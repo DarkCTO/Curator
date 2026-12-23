@@ -73,6 +73,12 @@ see the NES tool's Filters) get no entry and no gamelist line.
 - **Base mode**: each entry is a link to the game's base file (a merged
   file if there is one). It starts at once with ES-DE's own Eden command,
   but without the update or DLC.
+- **Launchers**: a tool whose games start themselves says
+  `# curator-esde-launchers: yes` (the eXo converter: each game is a
+  script that runs it in rust-dos). Each entry is a link to the game's
+  launcher. A `<system>` entry Curator adds to
+  `custom_systems/es_systems.xml` (`windows3x` for eXoWin3x) has ES-DE run
+  it as a script. Play in Curator runs a launcher as it is too.
 
 Running it again brings the entries up to date: new games are added,
 entries for games that are gone are removed. Files in the folder that

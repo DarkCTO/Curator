@@ -24,6 +24,10 @@
 #     dir>/custom_systems/es_systems.xml (other entries there are kept).
 #   base mode: each entry is a link to the game's base file. It starts
 #     instantly, without the update or DLC.
+#   launchers: a tool whose games start themselves (its tui.sh says
+#     "# curator-esde-launchers: yes"; an eXo converter's games, each a
+#     script starting it in rust-dos) gets one link per game to its script,
+#     and a <system> entry in custom_systems/es_systems.xml that runs it.
 #   a system no Curator tool handles yet (e.g. nes, found by the Other
 #     systems tool): <rom dir>/<system> becomes a link to its games folder,
 #     which ES-DE lists as it is (an empty folder there is replaced; one
@@ -209,6 +213,16 @@ for arg in "${ARGS[@]}"; do
         continue
     fi
     mode="$MODE"
+    # a tool whose games are launchers (eXo games): one link to each, and
+    # ES-DE told to run them
+    launchers=0
+    if [ -n "$tool" ] && grep -q '^# curator-esde-launchers: *yes' "$tool" 2>/dev/null; then
+        launchers=1; mode=base
+        if [ "$(esde_override_state "$CUSTOM" "$sys")" = other ]; then
+            echo "  $(esde_tilde "$CUSTOM") already has your own $sys entry: ES-DE will start the games with it, not Curator's launchers" >&2
+            launchers=0
+        fi
+    fi
     if [ "$mode" = merge ] && ! esde_override "$sys" >/dev/null; then
         echo "  $sys games are one file each: one link per game"; mode=base
     fi
@@ -324,7 +338,16 @@ for arg in "${ARGS[@]}"; do
     unset NAME FILES FSUM WANT TAKEN
 
     # how ES-DE starts them
-    if [ "$mode" = merge ]; then
+    if [ "$launchers" -eq 1 ]; then
+        if [ "$(esde_override_state "$CUSTOM" "$sys")" != curator ]; then
+            say "add a $sys entry to $(esde_tilde "$CUSTOM") so ES-DE runs the game launchers"
+        fi
+        if [ "$DRY" -eq 0 ]; then
+            [ -f "$CUSTOM" ] || manifest_add customfile "$CUSTOM"
+            esde_override_write "$CUSTOM" "$sys" "$(esde_launcher_override "$sys")"
+            manifest_add customsys "$CUSTOM:$sys"
+        fi
+    elif [ "$mode" = merge ]; then
         if [ "$(esde_override_state "$CUSTOM" "$sys")" != curator ]; then
             say "add a $sys entry to $(esde_tilde "$CUSTOM") so ES-DE runs the launchers"
         fi
@@ -337,7 +360,7 @@ for arg in "${ARGS[@]}"; do
     else
         remove_override "$sys"
     fi
-    echo "  $mode mode: ${#ORDER[@]} game(s): $added added, $updated updated, $removed removed$([ "$nobase" -eq 0 ] || echo ", $nobase without a base game not listed")$([ "$nfilt" -eq 0 ] || echo ", $nfilt filtered out")"
+    echo "  $([ "$launchers" -eq 1 ] && echo "launchers" || echo "$mode mode"): ${#ORDER[@]} game(s): $added added, $updated updated, $removed removed$([ "$nobase" -eq 0 ] || echo ", $nobase without a base game not listed")$([ "$nfilt" -eq 0 ] || echo ", $nfilt filtered out")"
 done
 
 current="$(esde_setting_get "$SETTINGS" ROMDirectory 2>/dev/null || true)"

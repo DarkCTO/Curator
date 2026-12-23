@@ -236,6 +236,19 @@ check "a link Curator didn't make: left alone" [ $? -ne 0 ] && [ "$(readlink "$W
 "$T/esde-roms.sh" -H "$H" -r "$W/roms5" -u x68000 > "$W/o" 2>&1
 check "-u removes the link, not the games" [ ! -e "$W/roms5/x68000" ] && [ -f "$GB/Some Game (Japan).dim" ]
 
+# a tool whose games are launchers (curator-esde-launchers: yes, the eXo
+# converter): a link per game, and a custom system entry that runs them
+LT="$W/launch-tool"; LG="$W/games-w3x"; mkdir -p "$LT" "$LG"
+printf '#!/usr/bin/env bash\n# curator-tool-games: yes\n# curator-esde-system: windows3x\n# curator-esde-launchers: yes\n' > "$LT/tui.sh"
+printf '#!/usr/bin/env bash\n# curator-launcher: exo\tP\tA\necho a\n' > "$LG/Game A (1993).sh"
+printf 'GROUP\twindows3x/P/A\tGame A (1993)\tP, played with rust-dos\nFILE\twindows3x/P/A\t%s\tlauncher (rust-dos)\nFILE\twindows3x/P/A\t%s\tgame zip in the collection, 1MB\n' "$LG/Game A (1993).sh" "$W/coll/Game A (1993).zip" > "$W/lscan"
+"$T/esde-roms.sh" -H "$H" -r "$W/roms9" --tool "$LT/tui.sh" --from "$W/lscan" windows3x="$LG" > "$W/o" 2>&1
+check "launchers: one link per game, to its launcher" [ "$(readlink "$W/roms9/windows3x/Game A (1993).sh")" = "$LG/Game A (1993).sh" ]
+check "launchers: ES-DE told to run them (custom system entry)" grep -q 'Curator launcher">%EMULATOR_OS-SHELL% %ROM%' "$H/custom_systems/es_systems.xml" \
+    && [ "$(esde_override_state "$H/custom_systems/es_systems.xml" windows3x)" = curator ]
+"$T/esde-roms.sh" -H "$H" -r "$W/roms9" -u windows3x > "$W/o" 2>&1
+check "launchers: -u removes the links and the entry" [ ! -e "$W/roms9/windows3x" ] && [ "$(esde_override_state "$H/custom_systems/es_systems.xml" windows3x)" = none ]
+
 echo "== esde-cache.sh"
 CR="$W/ccache"
 mkentry() {   # mkentry <id> <size> <age in days>

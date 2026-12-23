@@ -220,6 +220,31 @@ EOT
     esac
 }
 
+# esde_launcher_override <system> - the custom_systems block for a system
+# whose game tool makes launchers ("# curator-esde-launchers: yes": each
+# game is a script that starts itself, e.g. an eXo game in rust-dos):
+# ES-DE runs the script.
+esde_launcher_override() {
+    local full="$1" platform="$1"
+    case "$1" in
+        windows3x) full="Microsoft Windows 3.x" ;;
+        windows)   full="Microsoft Windows"; platform=pcwindows ;;
+        dos)       full="DOS (PC)" ;;
+    esac
+    cat <<EOT
+    <system>
+        $CURATOR_OVERRIDE_MARK
+        <name>$1</name>
+        <fullname>$full</fullname>
+        <path>%ROMPATH%/$1</path>
+        <extension>.sh .SH</extension>
+        <command label="Curator launcher">%EMULATOR_OS-SHELL% %ROM%</command>
+        <platform>$platform</platform>
+        <theme>$1</theme>
+    </system>
+EOT
+}
+
 # esde_override_state <file> <system> - "curator" (our block is there),
 # "other" (a system block of someone else), or "none".
 esde_override_state() {
@@ -232,10 +257,11 @@ esde_override_state() {
         END { print (found_other ? "other" : (state ? state : "none")) }' "$1"
 }
 
-# esde_override_write <file> <system> - adds or replaces our block.
+# esde_override_write <file> <system> [<block>] - adds or replaces our
+# block (esde_override's, or the one given).
 esde_override_write() {
-    local file="$1" sys="$2" block tmp
-    block="$(esde_override "$sys")" || return 1
+    local file="$1" sys="$2" block="${3:-}" tmp
+    [ -n "$block" ] || block="$(esde_override "$sys")" || return 1
     mkdir -p "$(dirname "$file")"
     if [ ! -s "$file" ]; then
         printf '<?xml version="1.0"?>\n<systemList>\n%s\n</systemList>\n' "$block" > "$file"

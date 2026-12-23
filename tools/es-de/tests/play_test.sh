@@ -140,5 +140,13 @@ has "$(ran)" "arg=$W/merged.zip" "playable file from the tool"
 out="$(bash "$P" -n --tool "$W/tool.sh" fake "$W/games/sub/Game (World).bin" 2>&1)"
 has "$out" "Would play: $W/merged.zip" "dry run asks the tool"
 
+# a Curator launcher (an eXo game) runs itself
+printf '#!/usr/bin/env bash\n# curator-launcher: exo\tP\tA\necho "launcher ran $*" > "%s/ran"\n' "$W" > "$W/games/Launch (1993).sh"
+rm -f "$W/ran"
+out="$(bash "$P" fake "$W/games/Launch (1993).sh" 2>&1)"
+has "$(cat "$W/ran" 2>/dev/null)" "launcher ran" "a Curator launcher is run as it is"
+out="$(bash "$P" -n fake "$W/games/Launch (1993).sh" 2>&1)"
+has "$out" "Would run: bash $W/games/Launch (1993).sh" "dry run of a launcher"
+
 echo "play: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

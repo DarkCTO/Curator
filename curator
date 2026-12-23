@@ -396,15 +396,23 @@ frontends_menu() {
 
 # Converters that are planned but not built yet: "<id>\t<name - description>";
 # planned_details <id> says what's planned.
-PLANNED_CONVERTERS=($'exowin3x\teXoWin3x - Windows 3.x games (planned)')
+PLANNED_CONVERTERS=($'exodos\teXoDOS - DOS games (planned)' $'exowin9x\teXoWin9x - Windows 95/98 games (planned)')
 planned_details() {
     case "$1" in
-        exowin3x) cat <<'EOT'
-eXoWin3x (from the eXo project) preserves Windows 3.x games, each set up to run in DOSBox with a shared Windows 3.1 install.
+        exodos) cat <<'EOT'
+eXoDOS (from the eXo project) preserves DOS games, each set up to run in DOSBox.
 
-Planned: read the collection without changing it, and write one ready-to-run zip per game (the game, what it needs from Windows 3.1, and its dosbox.conf inside) into your Windows 3.x games folder. DOSBox Pure runs such a zip directly, and ES-DE lists it as one entry in its windows3x system, ready for the ES-DE tool (entries, emulator, scraping).
+Planned: the eXo converter (Converters > eXo) already handles collections laid out like eXoWin3x, and eXoDOS is laid out the same way (eXo/eXoDOS/!dos/<game>/dosbox.conf, the game in eXo/eXoDOS/<Game (year)>.zip). It becomes one line in tools/exo/packs.tsv once it has been tried on the real collection, with its games in your dos folder.
 
-Waiting for: the eXoWin3x files (the collection's shared parts and a few sample games), to work out how its games are put together.
+Waiting for: the eXoDOS collection to try it on.
+EOT
+        ;;
+        exowin9x) cat <<'EOT'
+eXoWin9x (from the eXo project) preserves Windows 95 and 98 games.
+
+Planned: the same as eXoWin3x through the eXo converter, with rust-dos running Windows 9x. Its layout differs (!win9x/<year>/<game>), so the converter needs to learn it.
+
+Waiting for: the eXoWin9x collection to work it out on.
 EOT
         ;;
     esac
