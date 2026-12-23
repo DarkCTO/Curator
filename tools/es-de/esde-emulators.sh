@@ -23,7 +23,9 @@
 #           (emulators.tsv), checked (SHA-256 / SHA-1 / size, as
 #           published) and saved in the app folder, where ES-DE finds it
 #           (a project with no AppImage: its program from the release
-#           archive, in the subfolder ES-DE looks in). With no download,
+#           archive, in the subfolder ES-DE looks in; where ES-DE's find
+#           rules don't look in the app folder, an entry for it in ES-DE's
+#           custom_systems/es_find_rules.xml). With no download,
 #           the distribution's package emulators.tsv names, else the
 #           Flatpak ES-DE's find rules name (from Flathub, for your user).
 #           RetroArch (ES-DE's default for many systems) is its AppImage
@@ -196,6 +198,19 @@ unpack() {
     esac
 }
 
+# unpack_release <archive> <dir> - unpack; an archive holding nothing but
+# another archive (e.g. a .zip of a .tar.gz) has that one unpacked too
+unpack_release() {
+    local -a in
+    unpack "$1" "$2" || return 1
+    shopt -s nullglob dotglob; in=("$2"/*); shopt -u nullglob dotglob
+    if [ "${#in[@]}" -eq 1 ] && [ -f "${in[0]}" ] && [ ! -L "${in[0]}" ] && [[ "${in[0],,}" =~ \.(zip|7z|tar|tgz|tar\.(gz|xz|bz2|zst))$ ]]; then
+        mkdir -p "$TMPD/inner" && mv "${in[0]}" "$TMPD/inner/" || return 1
+        unpack "$TMPD/inner/$(basename "${in[0]}")" "$2" || return 1
+        rm -f "$TMPD/inner/$(basename "${in[0]}")"
+    fi
+}
+
 # taken <path> <Curator's copy or ""> - something else is there already
 taken() { [ -e "$1" ] || [ -L "$1" ] || return 1; [ -z "$2" ] || [ "$(readlink -f "$1")" != "$(readlink -f "$2")" ]; }
 
@@ -305,14 +320,14 @@ fetch() {
         file)
             place_file "$dl" "$target" "$name" || return 1 ;;
         pick)
-            unpack "$dl" "$TMPD/u" || { echo "    Couldn't unpack the download." >&2; return 1; }
+            unpack_release "$dl" "$TMPD/u" || { echo "    Couldn't unpack the download." >&2; return 1; }
             mapfile -t hits < <(cd "$TMPD/u" && find . -type f | sed 's|^\./||' | grep -E -- "$I_RE")
             [ "${#hits[@]}" -eq 1 ] || { echo "    Expected one file matching $I_RE in the download, found ${#hits[@]}." >&2; return 1; }
             [[ "$target" == */ ]] && target="$target$(basename "${hits[0]}")"
             taken "$target" "$mine" && { echo "    $(esde_tilde "$target") already exists and isn't Curator's: not replaced." >&2; return 1; }
             place_file "$TMPD/u/${hits[0]}" "$target" "$name" || return 1 ;;
         unpack)
-            unpack "$dl" "$TMPD/u" || { echo "    Couldn't unpack the download." >&2; return 1; }
+            unpack_release "$dl" "$TMPD/u" || { echo "    Couldn't unpack the download." >&2; return 1; }
             top="$TMPD/u"
             # one folder holding everything: its contents are what's wanted
             shopt -s nullglob dotglob; hits=("$TMPD/u"/*); shopt -u nullglob dotglob
@@ -352,9 +367,40 @@ install_latest() {
         [ "$DRY" -eq 1 ] || { rm -f "$mine"; manifest_remove emulator "$mine"; manifest_remove emufile "$mine"; }
     fi
     [ "$DRY" -eq 1 ] || manifest_add emulator "$new" "$1" "$L_TAG" "$L_ID"
-    if [ "$DRY" -eq 0 ] && [ "$(find_emulator "$1")" != "$new" ]; then
-        echo "    Note: ES-DE looks for $1 in $(static_dirs "$1" | head -n 5 | tr '\n' ' ')- not in $(esde_tilde "$APP_DIR"), or finds another copy first." >&2
+    if [ "$DRY" -eq 0 ]; then find_rule "$1" "$new"
+    elif ! looks_at "$1" "$new"; then say "add $1 to $(esde_tilde "$FIND_CUSTOM") (ES-DE's find rules don't look in $(esde_tilde "$(dirname "$new")"))"; fi
+}
+
+# looks_at <NAME> <path> - one of ES-DE's own staticpath rules for it matches the path
+looks_at() {
+    local e
+    while IFS= read -r e; do
+        e="$(xml_unescape "$e")"; e="${e%%|*}"; e="${e/#\~/$HOME}"
+        # (the rule is a glob pattern)
+        # shellcheck disable=SC2053
+        [[ "$2" == $e ]] && return 0
+    done < <(static_dirs "$1")
+    return 1
+}
+
+# find_rule <NAME> <path> - when ES-DE's find rules don't look where Curator
+# put the emulator, an entry in custom_systems/es_find_rules.xml that does
+# (see lib/esde.sh); with your own entry there, a note instead.
+FIND_CUSTOM="$HOME_DIR/custom_systems/es_find_rules.xml"
+find_rule() {
+    local f; f="$(find_emulator "$1")"
+    [ "$f" = "$2" ] && return 0
+    if [ -n "$f" ]; then
+        echo "    Note: ES-DE finds another $1 first: $(esde_tilde "$f")." >&2; return 0
     fi
+    if [ "$(esde_findrule_state "$FIND_CUSTOM" "$1")" = other ]; then
+        echo "    Note: your own find rule for $1 in $(esde_tilde "$FIND_CUSTOM") doesn't look in $(esde_tilde "$2"): add it there." >&2; return 0
+    fi
+    echo "    ES-DE's find rules don't look there: adding $1 to $(esde_tilde "$FIND_CUSTOM")"
+    [ -f "$FIND_CUSTOM" ] || manifest_add customfile "$FIND_CUSTOM"
+    esde_findrule_write "$FIND_CUSTOM" "$1" "$2" "$RES/es_find_rules.xml" || { echo "    Couldn't write $(esde_tilde "$FIND_CUSTOM")." >&2; return 1; }
+    manifest_add customrule "$FIND_CUSTOM:$1"
+    [ "$(find_emulator "$1")" = "$2" ] || echo "    ES-DE still wouldn't find $1 at $(esde_tilde "$2")." >&2
 }
 
 # ---------------------------------------------------------------- Flatpak

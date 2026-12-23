@@ -38,8 +38,11 @@ EDEN	x86_64	https://git.eden-emu.dev/api/v1/repos/eden-emu/eden/releases/latest	
 EDEN	aarch64	https://git.eden-emu.dev/api/v1/repos/eden-emu/eden/releases/latest	^Eden-Linux-v[0-9][^-]*(-rc[0-9]+)?-aarch64-clang-pgo\.AppImage$	zsync:^Eden-Linux-aarch64-clang-pgo\.AppImage\.zsync$	prod.keys=@DATA@/eden/keys/prod.keys title.keys=@DATA@/eden/keys/title.keys	https://eden-emu.dev
 RYUJINX	x86_64	https://git.ryujinx.app/api/v1/repos/ryubing/ryujinx/releases/latest	^ryujinx-[0-9][0-9.]*-x64\.AppImage$	-	prod.keys=@CONFIG@/Ryujinx/system/prod.keys title.keys=@CONFIG@/Ryujinx/system/title.keys	https://ryujinx.app
 RYUJINX	aarch64	https://git.ryujinx.app/api/v1/repos/ryubing/ryujinx/releases/latest	^ryujinx-[0-9][0-9.]*-arm64\.AppImage$	-	prod.keys=@CONFIG@/Ryujinx/system/prod.keys title.keys=@CONFIG@/Ryujinx/system/title.keys	https://ryujinx.app
-# Standalone emulators, from their projects' own release pages (GitHub publishes each file's SHA-256).
+# Standalone emulators, from their projects' own release pages (GitHub publishes each file's SHA-256;
+# for older releases only the size, as for Snes9x, mGBA and Visual Pinball).
 # AppImages are preferred; a program in an archive only when there's no AppImage.
+# Where ES-DE's find rules don't look in the app folder (Atari800, openMSX: only the PATH),
+# esde-emulators.sh adds an entry to ES-DE's custom_systems/es_find_rules.xml.
 XEMU	x86_64	https://api.github.com/repos/xemu-project/xemu/releases/latest	^xemu-[0-9.]+-x86_64\.AppImage$	-	-	https://xemu.app	-	-
 XEMU	aarch64	https://api.github.com/repos/xemu-project/xemu/releases/latest	^xemu-[0-9.]+-aarch64\.AppImage$	-	-	https://xemu.app	-	-
 VITA3K	x86_64	https://api.github.com/repos/Vita3K/Vita3K/releases/latest	^Vita3K-x86_64\.AppImage$	-	-	https://vita3k.org	-	-
@@ -64,9 +67,16 @@ AZAHAR	x86_64	https://api.github.com/repos/azahar-emu/azahar/releases/latest	^az
 FLYCAST	x86_64	https://api.github.com/repos/flyinghead/flycast/releases/latest	^flycast-x86_64-[0-9.]+\.AppImage$	-	-	https://github.com/flyinghead/flycast	-	-
 SHADPS4	x86_64	https://api.github.com/repos/shadps4-emu/shadPS4/releases/latest	^shadps4-linux-sdl-[0-9.]+\.zip$	-	-	https://shadps4.net	pick::^Shadps4-sdl\.AppImage$	-
 MESEN	x86_64	https://api.github.com/repos/SourMesen/Mesen2/releases/latest	^Mesen_[0-9.]+_Linux_x64\.zip$	-	-	https://www.mesen.ca	pick:Mesen/:^Mesen$	-
+SNES9X	x86_64	https://api.github.com/repos/snes9xgit/snes9x/releases/latest	^Snes9x-[0-9.]+-x86_64\.AppImage$	-	-	https://www.snes9x.com	-	*=snes9x-gtk
+ATARI800	x86_64	https://api.github.com/repos/atari800/atari800/releases/latest	^Atari800-[0-9.]+-x86_64\.AppImage$	-	-	https://atari800.github.io	-	*=atari800
+OPENMSX	x86_64	https://api.github.com/repos/openMSX/openMSX/releases/latest	^openmsx-[0-9.]+-linux-x86_64-bin\.zip$	-	-	https://openmsx.org	unpack:openmsx:bin/openmsx	*=openmsx
+VISUAL-PINBALL	x86_64	https://api.github.com/repos/vpinball/vpinball/releases/latest	^VPinballX_GL-[0-9.]+-[0-9]+-[0-9a-f]+-Release-linux-x64\.zip$	-	-	https://github.com/vpinball/vpinball/releases	unpack:VPinballX:VPinballX_GL	-
 MESEN	aarch64	https://api.github.com/repos/SourMesen/Mesen2/releases/latest	^Mesen_[0-9.]+_Linux_ARM64\.zip$	-	-	https://www.mesen.ca	pick:Mesen/:^Mesen$	-
-# No AppImage from the project: the distribution's package (signed; checked
-# to exist before use), else the Flatpak ES-DE's find rules name
+# No AppImage or Linux build from the project (MAME, DOSBox-X: Windows/macOS only;
+# Solarus: its Linux AppImages are the editor and launcher, not solarus-run;
+# XRoar, AdvanceMAME, sdl2trs: source only): the distribution's package (signed;
+# checked to exist before use), else the Flatpak ES-DE's find rules name.
+# The x86_64 lines above fall back to these on other machines.
 MAME	*	-	-	-	-	https://www.mamedev.org	-	*=mame
 DOSBOX-X	*	-	-	-	-	https://dosbox-x.com	-	*=dosbox-x
 SOLARUS	*	-	-	-	-	https://www.solarus-games.org	-	*=solarus
@@ -88,7 +98,7 @@ ATARI800	*	-	-	-	-	https://atari800.github.io	-	*=atari800
 FUSE	*	-	-	-	-	https://fuse-emulator.sourceforge.net	-	apt-get=fuse-emulator-gtk *=fuse-emulator
 MGBA	x86_64	https://api.github.com/repos/mgba-emu/mgba/releases/latest	^mGBA-[0-9.]+-appimage-x64\.appimage$	-	-	https://mgba.io	name:mGBA-x86_64.AppImage	*=mgba-qt
 MGBA	aarch64	https://api.github.com/repos/mgba-emu/mgba/releases/latest	^mGBA-[0-9.]+-appimage-arm64\.appimage$	-	-	https://mgba.io	name:mGBA-aarch64.AppImage	*=mgba-qt
-# Nothing to install automatically: no published checksum, or not free to download
+# Nothing to install automatically: not free to download, or no Linux build
 VISUAL-PINBALL	*	-	-	-	-	https://github.com/vpinball/vpinball/releases	-	-
 PICO-8	*	-	-	-	-	https://www.lexaloffle.com/pico-8.php	-	-
 CSPECT	*	-	-	-	-	https://mdf200.itch.io/cspect	-	-

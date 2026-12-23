@@ -287,8 +287,69 @@ esde_override_remove() {
         { print }' "$1" > "$tmp" && mv "$tmp" "$1"
 }
 
-# esde_override_empty <file> - the file holds no <system> at all any more.
-esde_override_empty() { ! grep -q '<system>' "$1" 2>/dev/null; }
+# esde_override_empty <file> - the file holds no <system> (or, for a find
+# rules file, <emulator>) at all any more.
+esde_override_empty() { ! grep -q '<system>\|<emulator ' "$1" 2>/dev/null; }
+
+# ---------------------------------------------------------------- custom find rules
+#
+# An emulator Curator puts where ES-DE's own find rules don't look (e.g. an
+# AppImage of a program ES-DE only looks for on the PATH) gets an entry in
+# ES-DE's custom_systems/es_find_rules.xml. ES-DE uses that entry instead of
+# its own for the emulator, so the entry is Curator's path first, then a
+# copy of ES-DE's own rules for it.
+
+# esde_findrule_state <file> <NAME> - none, curator or other (your own entry)
+esde_findrule_state() {
+    [ -f "$1" ] || { echo none; return; }
+    awk -v n="$2" -v mark="$CURATOR_OVERRIDE_MARK" '
+        match($0, /<emulator name="[^"]*"/) { cur = substr($0, RSTART + 16, RLENGTH - 17); ours = 0 }
+        cur == n && index($0, mark) { ours = 1 }
+        cur != "" && /<\/emulator>/ { if (cur == n) { if (ours) st = "curator"; else other = 1 } cur = "" }
+        END { print (other ? "other" : (st ? st : "none")) }' "$1"
+}
+
+# esde_findrule_write <file> <NAME> <path> <ES-DE's es_find_rules.xml> -
+# adds or replaces Curator's entry for NAME
+esde_findrule_write() {
+    local file="$1" name="$2" path tmp block own
+    path="$(xml_escape "$3")"
+    own="$(awk -v n="$name" '
+        match($0, /<emulator name="[^"]*"/) { cur = substr($0, RSTART + 16, RLENGTH - 17); next }
+        /<\/emulator>/ { cur = ""; next }
+        cur == n { print }' "$4")"
+    block="    <emulator name=\"$name\">
+        $CURATOR_OVERRIDE_MARK
+        <rule type=\"staticpath\">
+            <entry>$path</entry>
+        </rule>${own:+
+$own}
+    </emulator>"
+    mkdir -p "$(dirname "$file")"
+    if [ ! -s "$file" ]; then
+        printf '<?xml version="1.0"?>\n<ruleList>\n%s\n</ruleList>\n' "$block" > "$file"
+        return
+    fi
+    esde_findrule_remove "$file" "$name"
+    tmp="$(mktemp "$file.XXXXXX")"
+    BLOCK="$block" awk '/<\/ruleList>/ && !done { print ENVIRON["BLOCK"]; done = 1 } { print }' "$file" > "$tmp" && mv "$tmp" "$file"
+}
+
+# esde_findrule_remove <file> <NAME> - removes Curator's entry, keeps the rest
+esde_findrule_remove() {
+    [ -f "$1" ] || return 0
+    local tmp
+    tmp="$(mktemp "$1.XXXXXX")"
+    awk -v n="$2" -v mark="$CURATOR_OVERRIDE_MARK" '
+        match($0, /<emulator name="[^"]*"/) { buf = $0; cur = substr($0, RSTART + 16, RLENGTH - 17); ours = 0; inemu = 1
+                                              if ($0 ~ /<\/emulator>/) { print buf; inemu = 0 }
+                                              next }
+        inemu { buf = buf "\n" $0
+                if (index($0, mark)) ours = 1
+                if ($0 ~ /<\/emulator>/) { if (!(ours && cur == n)) print buf; inemu = 0 }
+                next }
+        { print }' "$1" > "$tmp" && mv "$tmp" "$1"
+}
 
 # ---------------------------------------------------------------- settings
 

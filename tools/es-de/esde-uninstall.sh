@@ -7,9 +7,10 @@
 # Reverses each change they recorded (see lib/esde.sh, "manifest"):
 #   - Curator's game entries in the ROM folder (launchers or links) are
 #     removed, with their folder; your games themselves are never touched;
-#   - Curator's system entries in ES-DE's custom_systems/es_systems.xml are
-#     removed (the file too, if Curator created it and nothing else is in
-#     it), and the merged games cache is deleted;
+#   - Curator's system entries in ES-DE's custom_systems/es_systems.xml and
+#     its emulator entries in custom_systems/es_find_rules.xml are removed
+#     (each file too, if Curator created it and nothing else is in it), and
+#     the merged games cache is deleted;
 #   - a ROM folder Curator created is removed once nothing but ES-DE's own
 #     leftovers are in it (systems.txt, system folders holding only
 #     systeminfo.txt); anything else in it is kept;
@@ -166,11 +167,20 @@ while IFS= read -r key; do
     fi
     forget customsys "$key"
 done < <(rows customsys)
+while IFS= read -r key; do
+    [ -n "$key" ] || continue
+    file="${key%:*}"; name="${key##*:}"
+    if [ "$(esde_findrule_state "$file" "$name")" = curator ]; then
+        say "remove Curator's find rule for $name from $(esde_tilde "$file")"
+        act esde_findrule_remove "$file" "$name"
+    fi
+    forget customrule "$key"
+done < <(rows customrule)
 while IFS= read -r file; do
     [ -n "$file" ] || continue
     if [ -f "$file" ] && { esde_override_empty "$file" || [ "$DRY" -eq 1 ]; }; then
         if [ "$DRY" -eq 1 ] && ! esde_override_empty "$file" \
-            && [ -n "$(awk -v m="$CURATOR_OVERRIDE_MARK" '/<system>/ { s = 1; o = 0 } s && index($0, m) { o = 1 } /<\/system>/ { if (!o) print "x"; s = 0 }' "$file")" ]; then
+            && [ -n "$(awk -v m="$CURATOR_OVERRIDE_MARK" '/<system>|<emulator / { s = 1; o = 0 } s && index($0, m) { o = 1 } /<\/system>|<\/emulator>/ { if (s && !o) print "x"; s = 0 }' "$file")" ]; then
             keep "$(esde_tilde "$file"): it has your own entries"
         else
             say "delete $(esde_tilde "$file") (Curator created it)"

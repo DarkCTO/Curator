@@ -673,7 +673,7 @@ PYEOF
     check "uninstall: files Curator copied deleted" [ ! -e "$XDG_DATA_HOME/alpha/keys/key.bin" ]
     check "uninstall: the originals stay" [ -f "$W/keysrc/key.bin" ]
     # downloads that are archives or go in a subfolder; packages; Flatpaks
-    sed -i 's|</systemList>|    <system>\n        <name>moresys</name>\n        <extension>.mo</extension>\n        <command label="Delta">%EMULATOR_DELTA% %ROM%</command>\n        <command label="Epsilon">%EMULATOR_EPSILON% %ROM%</command>\n        <command label="Zeta">%EMULATOR_ZETA% %ROM%</command>\n        <command label="Pkg">%EMULATOR_PKGEMU% %ROM%</command>\n        <command label="Flat">%EMULATOR_FLATEMU% %ROM%</command>\n        <command label="Eta">%EMULATOR_ETA% %ROM%</command>\n        <command label="Manual">%EMULATOR_MANUALEMU% %ROM%</command>\n    </system>\n</systemList>|' "$W/eres/es_systems.xml"
+    sed -i 's|</systemList>|    <system>\n        <name>moresys</name>\n        <extension>.mo</extension>\n        <command label="Delta">%EMULATOR_DELTA% %ROM%</command>\n        <command label="Epsilon">%EMULATOR_EPSILON% %ROM%</command>\n        <command label="Zeta">%EMULATOR_ZETA% %ROM%</command>\n        <command label="Pkg">%EMULATOR_PKGEMU% %ROM%</command>\n        <command label="Flat">%EMULATOR_FLATEMU% %ROM%</command>\n        <command label="Eta">%EMULATOR_ETA% %ROM%</command>\n        <command label="Manual">%EMULATOR_MANUALEMU% %ROM%</command>\n        <command label="Theta">%EMULATOR_THETA% %ROM%</command>\n        <command label="Iota">%EMULATOR_IOTA% %ROM%</command>\n    </system>\n</systemList>|' "$W/eres/es_systems.xml"
     rule() { printf '    <emulator name="%s">\n        <rule type="%s">\n            <entry>%s</entry>\n        </rule>\n    </emulator>\n' "$@"; }
     { sed '/<\/ruleList>/d' "$W/eres/es_find_rules.xml"
       rule DELTA staticpath '~/Applications/Delta/delta'
@@ -683,11 +683,15 @@ PYEOF
       rule FLATEMU staticpath '~/.local/share/flatpak/exports/bin/org.example.Flat'
       rule ETA staticpath '~/Applications/Eta*.AppImage'
       rule MANUALEMU staticpath '~/Applications/manual/manual'
+      printf '    <emulator name="THETA">\n        <!-- ES-DE looks only on the PATH -->\n        <rule type="systempath">\n            <entry>curator-test-theta</entry>\n        </rule>\n        <rule type="staticpath">\n            <entry>~/.local/share/flatpak/exports/bin/org.example.Theta</entry>\n        </rule>\n    </emulator>\n'
+      rule IOTA staticpath '~/Applications/Iota/iota'
       echo '</ruleList>'; } > "$W/fr.xml" && mv "$W/fr.xml" "$W/eres/es_find_rules.xml"
     printf 'DELTA\t%s\tfile://%s/api/delta.json\t^Delta-[0-9]+\\.zip$\t-\t-\thttps://example.org\tpick:Delta/:^bin/delta$\t-\n' "$A" "$W" >> "$W/emus.tsv"
     printf 'EPSILON\t%s\tfile://%s/api/eps.json\t^eps-[0-9]+\\.tar\\.gz$\t-\t-\t-\tunpack:eps:eps.bin:Eps-x.AppImage\n' "$A" "$W" >> "$W/emus.tsv"
     printf 'ZETA\t%s\tfile://%s/api/zeta.json\t^zeta-[0-9]+\\.AppImage$\t-\t-\t-\tZeta/\t-\n' "$A" "$W" >> "$W/emus.tsv"
     printf 'ETA\t%s\tfile://%s/api/eta.json\t^eta-[0-9]+\\.appimage$\t-\t-\t-\tname:Eta-x.AppImage\t-\n' "$A" "$W" >> "$W/emus.tsv"
+    printf 'THETA\t%s\tfile://%s/api/theta.json\t^Theta-[0-9]+\\.AppImage$\t-\t-\t-\t-\t-\n' "$A" "$W" >> "$W/emus.tsv"
+    printf 'IOTA\t%s\tfile://%s/api/iota.json\t^iota-[0-9]+\\.zip$\t-\t-\t-\tunpack:Iota:iota\t-\n' "$A" "$W" >> "$W/emus.tsv"
     printf 'PKGEMU\t*\t-\t-\t-\t-\thttps://example.org/pkg\t-\tcustom=pkgemu-pkg\n' >> "$W/emus.tsv"
     printf 'MANUALEMU\t*\t-\t-\t-\t-\thttps://example.org/manual\t-\t-\n' >> "$W/emus.tsv"
     asset() {   # asset <json file> <tag> <file>
@@ -764,6 +768,31 @@ FPEOF
     check "same tag, new digest (continuous builds): updated" [ "$(cat "$AP/Zeta/zeta-1.AppImage")" = "zeta 1 rebuilt" ]
     mem setup --emulator eta moresys > "$W/o" 2>&1
     check "name: saved under the name ES-DE looks for" [ -x "$AP/Eta-x.AppImage" ] && [ ! -e "$AP/eta-1.appimage" ]
+    # a program ES-DE looks for only on the PATH: a find rule for where it was put
+    FR="$ESDE_APPDATA_DIR/custom_systems/es_find_rules.xml"
+    printf 'theta 1' > "$W/api/Theta-1.AppImage"; asset "$W/api/theta.json" v1 "$W/api/Theta-1.AppImage"
+    mem -n setup --emulator theta moresys > "$W/o" 2>&1
+    check "find rule dry run: says it would add one" has "$W/o" "would: add THETA to" && [ ! -e "$FR" ]
+    mem -n setup --emulator iota moresys > "$W/o" 2>&1
+    check "find rule dry run: none where ES-DE looks already" not grep -q "would: add IOTA" "$W/o"
+    mem setup --emulator theta moresys > "$W/o" 2>&1
+    check "find rule: added where ES-DE's own rules don't look" [ $? -eq 0 ] && [ -x "$AP/Theta-1.AppImage" ] && has "$W/o" "adding THETA to"
+    check "find rule: Curator's path first, then ES-DE's own rules" grep -q "<entry>$AP/Theta-1.AppImage</entry>" "$FR" && grep -q '<entry>curator-test-theta</entry>' "$FR" && grep -q 'org.example.Theta</entry>' "$FR"
+    check "find rule: valid XML" python3 -I -c 'import sys, xml.etree.ElementTree as E; E.parse(sys.argv[1])' "$FR"
+    mem status --tsv moresys > "$W/o"
+    check "find rule: status sees Curator's copy" grep -q $'\tTHETA\tTheta\tcurator\t'"$AP/Theta-1.AppImage"$'\t' "$W/o"
+    printf 'theta 2' > "$W/api/Theta-2.AppImage"; asset "$W/api/theta.json" v2 "$W/api/Theta-2.AppImage"
+    mem update > "$W/o" 2>&1
+    check "find rule: follows the update" [ ! -e "$AP/Theta-1.AppImage" ] && grep -q "<entry>$AP/Theta-2.AppImage</entry>" "$FR" && [ "$(grep -c '<emulator name="THETA">' "$FR")" -eq 1 ]
+    sed -i 's|</ruleList>|    <emulator name="MINE">\n        <rule type="systempath">\n            <entry>mine</entry>\n        </rule>\n    </emulator>\n</ruleList>|' "$FR"
+    # a .zip holding only a .tar.gz (Visual Pinball's releases)
+    mkdir -p "$W/arc/i/lib"; printf 'iota program' > "$W/arc/i/iota"; printf 'lib' > "$W/arc/i/lib/libx.so.1"; ln -sf libx.so.1 "$W/arc/i/lib/libx.so"
+    tar -czf "$W/arc/iota-1.tar.gz" -C "$W/arc/i" iota lib
+    python3 -I -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], "w"); z.write(sys.argv[2], "iota-1.tar.gz"); z.close()' "$W/api/iota-1.zip" "$W/arc/iota-1.tar.gz"
+    asset "$W/api/iota.json" v1 "$W/api/iota-1.zip"
+    mem setup --emulator iota moresys > "$W/o" 2>&1
+    check "an archive in an archive: both unpacked" [ $? -eq 0 ] && [ -x "$AP/Iota/iota" ] && [ -f "$AP/Iota/lib/libx.so.1" ] && [ -L "$AP/Iota/lib/libx.so" ] && [ ! -e "$AP/Iota/iota-1.tar.gz" ]
+    check "... and no find rule needed for it" not grep -q '"IOTA"' "$FR"
     mem setup --emulator pkgemu moresys > "$W/o" 2>&1
     check "package: installed with the package manager" [ $? -eq 0 ] && [ -x "$W/bin2/curator-test-pkgemu" ] && grep -q $'^package\tpkgemu-pkg\tcustom$' "$(esde_manifest)"
     mem -n setup --emulator flatemu moresys > "$W/o" 2>&1
@@ -778,7 +807,9 @@ FPEOF
     check "uninstall: unpacked files gone, your changed file and its folder kept" [ ! -e "$AP/eps/eps.bin" ] && [ -f "$AP/eps/data/a.txt" ] && has "$W/o" "files of yours"
     check "uninstall: subfolder AppImage and its folder gone" [ ! -e "$AP/Zeta" ] && [ ! -e "$AP/Eta-x.AppImage" ]
     check "uninstall: the Flatpak and the remote removed" [ ! -e "$W/fp/apps/org.example.Flat" ] && [ ! -e "$W/fp/remotes/flathub" ]
-    check "uninstall: nothing of these left recorded" not grep -qsE '^(emudir|flatpak|flatpakremote)'$'\t' "$(esde_manifest)"
+    check "uninstall: nothing of these left recorded" not grep -qsE '^(emudir|flatpak|flatpakremote|customrule)'$'\t' "$(esde_manifest)"
+    check "uninstall: Curator's find rule gone, your own kept" [ -f "$FR" ] && not grep -q '"THETA"' "$FR" && grep -q '"MINE"' "$FR" && has "$W/o" "remove Curator's find rule for THETA"
+    rm -f "$FR"
     rm -rf "$AP/eps"
     mkdir -p "$AP"; printf 'mine' > "$AP/Alpha-own.AppImage"; chmod +x "$AP/Alpha-own.AppImage"
     em setup fakesys > "$W/o" 2>&1

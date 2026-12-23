@@ -172,21 +172,29 @@ the profiles, and uninstalling removes them.
 **Other standalone emulators.** AppImages come first: `emulators.tsv` lists
 where each emulator's own release page is, and Curator downloads the
 AppImage when the project publishes one (xemu, Vita3K, Cemu, EKA2L1, PCSX2,
-DuckStation, PPSSPP, RPCS3, melonDS, Azahar, Flycast, shadPS4, mGBA, the
-Hypseus Singe AppImage, and Wine as the AppImage ES-DE expects in
-`~/Applications/Wine/`). GitHub publishes a SHA-256 for each file, checked
-before anything is installed (mGBA's release predates that: size only).
+DuckStation, PPSSPP, RPCS3, melonDS, Azahar, Flycast, shadPS4, mGBA,
+Snes9x, Atari800, the Hypseus Singe AppImage, and Wine as the AppImage ES-DE
+expects in `~/Applications/Wine/`). GitHub publishes a SHA-256 for each
+file, checked before anything is installed (mGBA's, Snes9x's and Visual
+Pinball's releases predate that: size only).
 Only when a project ships no AppImage is its program taken from its
 release archive, laid out where ES-DE's find rules look:
 `~/Applications/ruffle/ruffle`, `simcoupe/`, `xenia/xenia_canary`,
-`Mesen/Mesen`, `hypseus-singe/hypseus.bin` (with its data files). `update`
+`Mesen/Mesen`, `hypseus-singe/hypseus.bin` (with its data files),
+`openmsx/bin/openmsx`, `VPinballX/VPinballX_GL` (Visual Pinball's zip holds
+a `.tar.gz`, unpacked too). Where ES-DE's find rules look only on the `PATH`
+(Atari800, openMSX), Curator adds the emulator to ES-DE's
+`custom_systems/es_find_rules.xml`: where it put it, then a copy of ES-DE's
+own rules for it (ES-DE uses a custom entry instead of its own); an entry
+of yours there is left alone, and uninstalling removes Curator's. `update`
 replaces them when a newer release is out, including projects that reuse
 one tag for every build ("continuous"), which are told apart by digest.
 Files in an unpacked folder that you have changed are kept.
 
 Emulators with no download of their own come from the distribution's
 packages when `emulators.tsv` names one that exists (MAME, DOSBox-X,
-Dolphin, Mednafen, ScummVM, VICE, Stella, Hatari, ...; signed, `sudo` asks
+Solarus, XRoar, AdvanceMAME, sdl2trs, Dolphin, Mednafen, ScummVM, VICE,
+Stella, Hatari, ...; signed, `sudo` asks
 for your password). Failing that, Curator installs the Flatpak that ES-DE's
 own find rules name for that emulator, from Flathub, for your user (no
 password needed; around 60 emulators have one), if `flatpak` is installed.
@@ -194,8 +202,14 @@ Uninstalling deletes downloads and unpacked folders (keeping any files you
 changed), uninstalls the Flatpaks (their settings in `~/.var/app` stay), and
 prints how to remove the system packages.
 
-Emulators that Curator can't get (no published checksum, e.g. Visual
-Pinball; not free, e.g. PICO-8; Windows-only) are reported with their home
+None of these publish a Linux AppImage or program: MAME's and DOSBox-X's
+releases are for Windows and macOS (their Linux builds are distribution
+packages and Flathub), Solarus's Linux AppImages are its editor and launcher
+rather than `solarus-run`, which ES-DE starts (the Flatpak has it), and XRoar,
+AdvanceMAME and sdl2trs publish source only.
+
+Emulators that Curator can't get (not free, e.g. PICO-8; Windows-only, e.g.
+CSpect) are reported with their home
 page and the folders ES-DE looks in, so you can install them yourself.
 `status` shows, for each missing emulator, how Curator would get it.
 Firmware isn't installed: it isn't freely downloadable. One RetroArch core
