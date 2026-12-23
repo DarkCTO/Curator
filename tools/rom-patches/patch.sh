@@ -6,6 +6,7 @@
 #        patch.sh info <patch>
 #        patch.sh find <patch> <file-or-folder>...
 #        patch.sh create <original> <modified> <out.ips|.ups|.bps>
+#        patch.sh batch [-n] [--roms <folder>]... [--out-dir <folder>] <patch-or-folder>...
 #
 #   apply   patches a copy of the ROM; the ROM itself is never changed.
 #           Several patches are applied in the order given (a
@@ -32,6 +33,23 @@
 #   create  makes a patch turning <original> into <modified>; the format
 #           is the extension of <out>. BPS is the one to choose: it carries
 #           checksums, and any size.
+#   batch   applies a whole folder of patches (as downloaded: loose, or
+#           the zips from romhacking.net and the like), each to the ROM it's
+#           for, found in --roms (default: Curator's games folder). The ROM
+#           a patch is for comes from:
+#             UPS, BPS   the patch itself (the ROM's size and CRC32)
+#             IPS        its readme: the "ROM / ISO Information" romhacking.net
+#                        asked for (File/ROM CRC32, SHA-1, MD5, "Database
+#                        match: <No-Intro name>"), or any CRC32/SHA-1/MD5
+#                        it gives; a name or hash the installed No-Intro
+#                        lists know also gives the ROM's size
+#           Each patched copy goes next to its ROM (or into --out-dir),
+#           named as apply names it; one that's there already is skipped, so
+#           batch can run again as patches are added. Not applied, and
+#           said why: a patch whose ROM isn't there, an IPS whose readme
+#           names no ROM, an archive of several IPS variants sharing one
+#           readme (pick one with apply). Patches meant to go on top of
+#           another (addenda) need apply, in order. -n: say what it would do.
 #
 # Exit status: 0 done; 1 bad use or a file missing; 2 not the ROM the patch
 # is for; 3 a broken patch.
@@ -275,11 +293,195 @@ cmd_create() {
     echo "Made:    $3 ($(stat -c %s "$3") bytes; checked: it turns $(basename "$1") into $(basename "$2"))"
 }
 
+
+# ---------------------------------------------------------------- batch
+
+# readme_wants - the ROM a readme (stdin) names: "crc|sha1|md5|name<TAB>value"
+readme_wants() {
+    perl -ne '
+        s/\r//g;
+        if (/Database match:\s*(.+?)\s*$/i) { print "name\t$1\n"; }
+        while (/\bCRC(?:-?32)?\b[^\n]*?\b([0-9A-Fa-f]{8})\b/ig) { print "crc\t\L$1\n"; }
+        while (/\b([0-9A-Fa-f]{40})\b/g) { print "sha1\t\L$1\n"; }
+        if (/\bMD5\b/i) { while (/\b([0-9A-Fa-f]{32})\b/g) { print "md5\t\L$1\n"; } }
+    ' | LC_ALL=C sort -u
+}
+
+# idx_find <kind> <value> - "crc<TAB>size<TAB>game" from the installed No-Intro lists
+idx_find() {
+    local f col
+    case "$1" in crc) col=1 ;; sha1) col=3 ;; md5) col=4 ;; name) col=5 ;; *) return 1 ;; esac
+    for f in "$ROM_IDX_ROOT"/*/*-index.tsv "$ROM_IDX_ROOT"/*/*/*-index.tsv; do
+        [ -f "$f" ] || continue
+        awk -F'\t' -v c="$col" -v v="$2" '(c == 5 ? ($5 == v || $6 == v) : $c == v) { print $1 "\t" $2 "\t" $5 }' "$f"
+    done | LC_ALL=C sort -u
+}
+
+cmd_batch() {
+    local dry=0 outdir="" f inner n
+    local -a roms=() srcs=() conts=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -n) dry=1; shift ;;
+            --roms) roms+=("${2:-}"); shift 2 ;;
+            --out-dir) outdir="${2:-}"; shift 2 ;;
+            -*) die "Unknown option: $1" ;;
+            *) srcs+=("$1"); shift ;;
+        esac
+    done
+    [ "${#srcs[@]}" -gt 0 ] || die "usage: patch.sh batch [-n] [--roms <folder>]... [--out-dir <folder>] <patch-or-folder>..."
+    [ "${#roms[@]}" -gt 0 ] || { [ -n "${CURATOR_GAMES_DIR:-}" ] && roms=("$CURATOR_GAMES_DIR"); }
+    [ "${#roms[@]}" -gt 0 ] || die "Where are the ROMs? Give --roms <folder>."
+    for f in "${roms[@]}"; do [ -d "$f" ] || die "Not a folder: $f"; done
+    [ "$dry" -eq 1 ] && echo "Dry run: nothing will be made."
+
+    # the patches: loose ones, and archives holding some
+    while IFS= read -r -d '' f; do conts+=("$f"); done < <(
+        for f in "${srcs[@]}"; do
+            if [ -d "$f" ]; then find -L "$f" -type f \( -iname '*.ips' -o -iname '*.ups' -o -iname '*.bps' -o -iname '*.zip' -o -iname '*.7z' \) ! -path '*/.*' -print0
+            elif [ -f "$f" ]; then printf '%s\0' "$f"
+            else echo "! Not found: $f" >&2; fi
+        done | LC_ALL=C sort -z)
+
+    # the jobs: one per patch; J_* by job number
+    local -a J_REF=() J_FMT=() J_TAG=() J_WANT=() J_WHY=()
+    local j=0 c names readme pref tag fmt w k v size crc nIPS
+    for c in "${conts[@]}"; do
+        if is_arc "$c"; then
+            mapfile -t names < <(arc_list "$c" | cut -d$'\x1f' -f1 | grep -iE "$PATCH_EXT_RE")
+            [ "${#names[@]}" -gt 0 ] || continue
+            readme="$(arc_list "$c" | cut -d$'\x1f' -f1 | grep -iE '\.(txt|nfo|diz|md|1st|me)$|readme' | while IFS= read -r n; do arc_read "$c" "$n"; echo; done)"
+            nIPS="$(printf '%s\n' "${names[@]}" | grep -ciE '\.ips$')"
+        else
+            names=("")
+            f="${c%.*}"
+            readme="$(for n in "$f".txt "$f".TXT "$f".nfo; do [ -f "$n" ] && cat -- "$n"; done)"
+            if [ -z "$readme" ] && [ "$(find "$(dirname "$c")" -maxdepth 1 -type f \( -iname '*.ips' -o -iname '*.ups' -o -iname '*.bps' \) | wc -l)" -eq 1 ]; then
+                readme="$(find "$(dirname "$c")" -maxdepth 1 -type f \( -iname '*.txt' -o -iname '*.nfo' -o -iname 'readme*' \) -exec cat -- {} + 2>/dev/null)"
+            fi
+            nIPS=1
+        fi
+        for inner in "${names[@]}"; do
+            if [ -n "$inner" ]; then
+                pref="$c#$inner"
+                if [ "${#names[@]}" -eq 1 ]; then tag="$(basename "${c%.*}")"; else tag="$(basename "${inner%.*}")"; fi
+            else pref="$c"; tag="$(basename "${c%.*}")"; fi
+            j=$((j + 1)); J_REF[j]="$pref"; J_TAG[j]="$tag"; J_WANT[j]=""; J_WHY[j]=""
+            get_patch "$pref" "$TMP/bp" > /dev/null 2> "$TMP/bp.err" || { J_FMT[j]=bad; J_WHY[j]="$(head -n1 "$TMP/bp.err")"; continue; }
+            PI=(); while IFS='=' read -r k v; do PI[$k]="$v"; done < <(perl "$PATCH_PL" info "$TMP/bp" 2>/dev/null)
+            fmt="${PI[FORMAT]:-bad}"; J_FMT[j]="$fmt"
+            case "$fmt" in
+                ups|bps) J_WANT[j]="crc"$'\t'"${PI[SOURCE_CRC]}"$'\t'"${PI[SOURCE_SIZE]}" ;;
+                ips)
+                    if [ "$nIPS" -gt 1 ]; then J_WHY[j]="one of $nIPS IPS patches in $(basename "$c") sharing one readme: pick one with apply"; continue; fi
+                    w=""
+                    while IFS=$'\t' read -r k v; do
+                        [ -n "$v" ] || continue
+                        if [ "$k" = crc ]; then
+                            size="$(idx_find crc "$v" | head -n1 | cut -f2)"; w+="crc"$'\t'"$v"$'\t'"${size:--}"$'\n'
+                        else
+                            w+="$k"$'\t'"$v"$'\t'"-"$'\n'
+                            # a name or hash No-Intro knows: its CRC32 and size too
+                            while IFS=$'\t' read -r crc size _; do w+="crc"$'\t'"$crc"$'\t'"$size"$'\n'; done < <(idx_find "$k" "$v")
+                        fi
+                    done < <(printf '%s' "$readme" | readme_wants)
+                    [ -n "$w" ] || J_WHY[j]="IPS with no ROM named in a readme (no CRC32, SHA-1, MD5 or Database match)"
+                    J_WANT[j]="$w" ;;
+                *) J_WHY[j]="not an IPS, UPS or BPS patch" ;;
+            esac
+        done
+    done
+    [ "$j" -gt 0 ] || { echo "No patches found."; return 0; }
+
+    # the ROMs: first what zips say of their files (CRC32 and size, nothing
+    # unpacked) and the loose ROMs of a wanted size; then, for the patches
+    # still without a ROM, the zipped ROMs of their sizes unpacked (to try
+    # them without a header, and by SHA-1/MD5)
+    local i
+    want_sizes() {   # want_sizes [--known] <job>... - "--sizes a,b", or "--all" when a
+                     # job has no size to go on (--known: never, just the sizes known)
+        local only=0; [ "$1" = --known ] && { only=1; shift; }
+        local i k v size known hashes all=0 sz=""
+        for i in "$@"; do
+            known=0; hashes=0
+            while IFS=$'\t' read -r k v size; do
+                [ -n "$k" ] || continue
+                if [ "$size" != - ]; then sz+="$size,"; known=1; elif [ "$k" != name ]; then hashes=1; fi
+            done <<< "${J_WANT[i]}"
+            [ "$known" -eq 0 ] && [ "$hashes" -eq 1 ] && all=1
+        done
+        if [ "$all" -eq 1 ] && [ "$only" -eq 0 ]; then echo --all --max 268435456; else echo --sizes "${sz%,}"; fi
+    }
+    match_job() {   # match_job <job> - "header<TAB>path<TAB>inner" of its ROM
+        local k v size
+        while IFS=$'\t' read -r k v size; do
+            [ -n "$k" ] || continue
+            awk -F'\t' -v k="$k" -v v="$v" -v s="$size" '
+                (k == "crc" && $5 == v && (s == "-" || $4 == s)) || (k == "sha1" && $6 == v) || (k == "md5" && $7 == v) { print $3 "\t" $1 "\t" $2 }' "$TMP/inv.tsv"
+        done <<< "${J_WANT[$1]}" | LC_ALL=C sort -t$'\t' -k1,1n -s | head -n1
+    }
+    local -a todo=() rest=()
+    local -A HIT=()
+    for ((i = 1; i <= j; i++)); do [ -z "${J_WHY[i]}" ] && todo+=("$i"); done
+    echo "Reading the ROMs in ${roms[*]}..."
+    if [ "${#todo[@]}" -gt 0 ]; then
+        for f in "${roms[@]}"; do find -L "$f" -type f ! -path '*/.*' ! -path '*/filtered/*' -print0; done > "$TMP/roms.lst"
+        # shellcheck disable=SC2046
+        perl "$P_DIR/lib/romhash.pl" --cheap $(want_sizes --known "${todo[@]}") < "$TMP/roms.lst" > "$TMP/inv.tsv"
+        for i in "${todo[@]}"; do HIT[$i]="$(match_job "$i")"; [ -n "${HIT[$i]}" ] || rest+=("$i"); done
+        if [ "${#rest[@]}" -gt 0 ]; then
+            local how; how="$(want_sizes "${rest[@]}")"
+            [[ "$how" == --all* ]] && echo "  (reading every ROM: a readme gives a checksum without the ROM's size)"
+            # shellcheck disable=SC2086
+            perl "$P_DIR/lib/romhash.pl" $how < "$TMP/roms.lst" >> "$TMP/inv.tsv"
+            for i in "${rest[@]}"; do HIT[$i]="$(match_job "$i")"; done
+        fi
+    fi
+
+    local applied=0 done_=0 missing=0 skipped=0 failed=0 hit rpath rinner hdr ext stem rname out rc
+    local -a args
+    for ((i = 1; i <= j; i++)); do
+        p="${J_REF[i]}"
+        if [ -n "${J_WHY[i]}" ]; then echo "  skip: $p: ${J_WHY[i]}"; skipped=$((skipped + 1)); continue; fi
+        hit="${HIT[$i]:-}"   # the first ROM matching what the patch wants, a headerless match last
+        if [ -z "$hit" ]; then
+            local what; what="$(awk -F'\t' '$1 == "name" { print $2; exit }' <<< "${J_WANT[i]}")"
+            [ -n "$what" ] || what="$(awk -F'\t' 'NF { print $1 " " $2; exit }' <<< "${J_WANT[i]}")"
+            echo "  no ROM: $p (wants $what)"; missing=$((missing + 1)); continue
+        fi
+        IFS=$'\t' read -r hdr rpath rinner <<< "$hit"
+        args=()
+        if [ "${J_FMT[i]}" = ips ] && [ "$hdr" -eq 16 ]; then
+            echo "  skip: $p: it's for the ROM without its iNES header (apply it by hand to a headerless copy)"; skipped=$((skipped + 1)); continue
+        fi
+        [ "${J_FMT[i]}" = ips ] && [ "$hdr" -eq 512 ] && args+=(--unheadered)
+        rname="$rpath"; [ "$rinner" != - ] && rname="$rinner"; rname="${rname##*/}"
+        ext="${rname##*.}"; stem="${rname%.*}"; [ "$ext" = "$rname" ] && { ext=""; stem="$rname"; }
+        out="${outdir:-$(dirname "$rpath")}/$stem [${J_TAG[i]//\//-}]${ext:+.$ext}"
+        if [ -e "$out" ]; then echo "  there already: $(basename "$out")"; done_=$((done_ + 1)); continue; fi
+        local rom="$rpath"; [ "$rinner" != - ] && rom="$rpath#$rinner"
+        if [ "$dry" -eq 1 ]; then
+            echo "  would apply: $(basename "$p") -> $rom$([ "$hdr" -ne 0 ] && echo " (without its $hdr-byte header)")"
+            echo "               makes $out"; applied=$((applied + 1)); continue
+        fi
+        local rc
+        if bash "$0" apply "${args[@]}" -o "$out" "$rom" "$p" > "$TMP/one" 2>&1; then
+            echo "  applied: $(basename "$p") -> $(basename "$out")"; applied=$((applied + 1))
+        else
+            rc=$?
+            echo "  failed: $p on $rom:"; sed 's/^/    /' "$TMP/one"; failed=$((failed + 1))
+        fi
+    done
+    echo "$applied $([ "$dry" -eq 1 ] && echo "to apply" || echo applied), $done_ there already, $missing without their ROM, $skipped skipped$([ "$failed" -eq 0 ] || echo ", $failed failed")."
+    [ "$failed" -eq 0 ]
+}
+
 case "${1:-}" in
+    batch) shift; cmd_batch "$@" ;;
     apply) shift; cmd_apply "$@" ;;
     info) shift; cmd_info "$@" ;;
     find) shift; cmd_find "$@" ;;
     create) shift; cmd_create "$@" ;;
     -h|--help|"") usage; [ -n "${1:-}" ] ;;
-    *) die "Unknown command: $1 (apply, info, find, create)" ;;
+    *) die "Unknown command: $1 (apply, info, find, create, batch)" ;;
 esac

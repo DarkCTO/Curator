@@ -53,8 +53,34 @@ archive works the same way.
 | `patch.sh info <patch>` | The format, the ROM it's for (size, CRC32, No-Intro name), what it makes, its metadata. |
 | `patch.sh find <patch> <folder>...` | Where that ROM is: loose, in archives, or behind a header. |
 | `patch.sh create <original> <modified> <out.bps>` | Makes a patch (`.ips`, `.ups` or `.bps` by the name). It is applied once to check that it gives the modified file back before it's kept. BPS patches are made "linear": unchanged stretches are read from the ROM, the rest is in the patch. |
+| `patch.sh batch [-n] [--roms <folder>]... [--out-dir <dir>] <patch-or-folder>...` | Applies every patch found (folders are searched, zips included), each to the ROM it's for. `-n` only says what would be done. See below. |
 | `lib/patch.pl` | The patcher itself, written from the format specifications: `info`, `apply`, `create`. |
-| `tui.sh` | The menu. **Apply** picks a patch and, for UPS/BPS, finds its ROM in your games folder; you pick the ROM for an IPS. **Info**, **Find**, **Create**, and **Setup** (games folder, patches folder, logs). Logs go to `tools/rom-patches/logs/`. |
+| `lib/romhash.pl` | Lists the ROMs in folders and zips with size, CRC32, SHA-1 and MD5, also without a copier or iNES header. Zip members are listed from the zip's own directory, unpacked only when a hash beyond CRC32 is needed. |
+| `tui.sh` | The menu. **Apply** picks a patch and, for UPS/BPS, finds its ROM in your games folder; you pick the ROM for an IPS. **Info**, **Find**, **Create**, **Batch** (previewed first), and **Setup** (games folder, patches folder, logs). Logs go to `tools/rom-patches/logs/`. |
+
+## Batch
+
+`patch.sh batch` matches each patch to its ROM by checksum, so a folder of
+downloads can be applied in one go:
+
+- **UPS and BPS** patches carry the source ROM's size and CRC32.
+- **IPS** patches carry nothing, so the readme next to them is read (in
+  the same zip, or a `.txt`/`.nfo` of the same name). romhacking.net
+  readmes have a "ROM / ISO Information" block: its SHA-1, CRC32 or MD5,
+  or its "Database match" No-Intro name (looked up in the installed
+  No-Intro lists), names the ROM.
+- The games folder (or `--roms`) is listed once. Only ROMs of a size some
+  patch wants are read; a hash without a size reads every ROM up to
+  256 MB, which takes about half a minute for a large collection.
+- A ROM with a copier header is patched without it when the checksum is
+  for the headerless ROM. An IPS for an iNES ROM without its header is
+  skipped: patch it by hand.
+- Skipped, with the reason: an IPS with no readme naming its ROM, and a
+  zip of several IPS variants (choose one with `apply`). Addenda that must
+  follow a main patch also need `apply`, which takes several patches.
+- The copy is named `<ROM> [<patch>].<ext>` next to the ROM (or in
+  `--out-dir`). One that's already there is left alone, so a second run
+  does nothing new.
 
 A patched ROM in a system folder shows up in Curator's Games screen and in
 ES-DE like any other. To No-Intro it's an unknown dump, which is right for
@@ -73,6 +99,8 @@ so there's no game data. It covers:
 - a BPS patch built by hand from the spec, using source copy and an
   overlapping target copy
 - zips, packs of patches, and headers (copier and iNES)
+- batch: UPS/BPS checksums, romhacking.net readme hashes and Database
+  match names, zipped ROMs, headers, skips, `--out-dir`, a second run
 - `info` naming the game from a No-Intro index
 - `find` in loose files, zips, and ROMs behind a header
 - nothing ever overwritten

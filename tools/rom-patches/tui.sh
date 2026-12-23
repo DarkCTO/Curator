@@ -10,6 +10,8 @@
 #   Info     what a patch is for and what it makes
 #   Find     where a patch's ROM is in your games folder
 #   Create   a patch from an original and a modified ROM
+#   Batch    every patch in a folder, each to the ROM its checksum (or
+#            readme) names; previewed first
 #   Setup    games folder, patches folder, logs
 #
 # Settings: ${XDG_CONFIG_HOME:-~/.config}/curator/rom-patches.conf. Logs:
@@ -208,6 +210,16 @@ create_screen() {
     run_job "Create" create "$PATCH_SH" create "$a" "$b" "$out"
 }
 
+batch_screen() {
+    local d g
+    g="$(games_dir)"
+    [ -d "$g" ] || { tui_msg "Batch" "Choose your games folder first (Setup)."; return; }
+    d="$(tui_pick_dir "A folder of patches (subfolders too)" "$(patch_dir)")" || return
+    show_output "Batch: what would be done" "$PATCH_SH" batch -n --roms "$g" "$d"
+    tui_yesno "Batch" "Apply them? Each patched copy goes next to its ROM; nothing is overwritten." || return
+    run_job "Batch" batch "$PATCH_SH" batch --roms "$g" "$d"
+}
+
 setup_screen() {
     local choice d
     while true; do
@@ -234,12 +246,14 @@ Games folder: $(if [ -n "$(games_dir)" ]; then tui_tilde "$(games_dir)"; else ec
             "Info"   "What a patch is for and what it makes" \
             "Find"   "Where a patch's ROM is in your games folder" \
             "Create" "Make a patch from an original and a modified ROM" \
+            "Batch"  "Every patch in a folder, each to the ROM its checksum names" \
             "Setup"  "Games folder, patches folder, logs")" || break
         case "$choice" in
             Apply)  apply_screen ;;
             Info)   info_screen ;;
             Find)   find_screen ;;
             Create) create_screen ;;
+            Batch)  batch_screen ;;
             Setup)  setup_screen ;;
         esac
     done

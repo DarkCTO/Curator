@@ -17,6 +17,7 @@ not() { ! "$@"; }
 command -v python3 > /dev/null || { echo "SKIP: python3 is needed to build the test zips"; exit 0; }
 PL="$T/lib/patch.pl"; SH="$T/patch.sh"
 crc() { cksum -a crc32b "$1" | awk '{ printf "%08x", $1 }'; }
+sha() { sha1sum < "$1" | cut -d" " -f1; }
 mkzip() { python3 -I - "$@" <<'EOF'
 import sys, zipfile
 a = sys.argv[1:]
@@ -114,6 +115,46 @@ check "find: loose, zipped, and behind a header" has o "found: lib/gb/Game.gb" &
 check "find: not the others" not has o "other.gb"
 "$SH" find grown.ips lib > o 2>&1
 check "find: an IPS can't be looked up" [ $? -ne 0 ] && has o "no checksums"
+
+echo "== batch"
+B="$W/batch"; mkdir -p "$B/roms/snes" "$B/roms/zips" "$B/p/sub" "$B/x"
+head -c 262144 /dev/urandom > "$B/x/A.bin"; head -c 131072 /dev/urandom > "$B/x/B.bin"; head -c 65536 /dev/urandom > "$B/x/C.bin"
+for g in A B C; do cp "$B/x/$g.bin" "$B/x/$g.mod"; printf 'PATCHED %s' "$g" | dd of="$B/x/$g.mod" bs=1 seek=100 conv=notrunc 2>/dev/null; done
+cp "$B/x/A.bin" "$B/roms/a.gb"
+{ head -c 512 /dev/zero; cat "$B/x/B.bin"; } > "$B/roms/snes/b.sfc"
+mkzip "$B/roms/zips/c.zip" "$B/x/C.bin" "C (USA).gb"
+printf 'not a rom\n' > "$B/roms/notes.txt"
+perl "$PL" create "$B/x/A.bin" "$B/x/A.mod" "$B/p/a.bps"                          # BPS: names its ROM itself
+perl "$PL" create "$B/x/B.bin" "$B/x/B.mod" "$B/x/b.ips"                          # IPS + romhacking.net readme
+printf 'B Hack\r\n\r\nROM / ISO Information:\r\nDatabase match: B Game (USA)\r\nDatabase: No-Intro: Test\r\nFile/ROM SHA-1: %s\r\nFile/ROM CRC32: %s\r\n' \
+    "$(sha "$B/x/B.bin")" "$(crc "$B/x/B.bin" | tr a-f A-F)" > "$B/x/readme.txt"
+mkzip "$B/p/B Hack v1.zip" "$B/x/b.ips" "b.ips" "$B/x/readme.txt" "Readme.txt"
+perl "$PL" create "$B/x/C.bin" "$B/x/C.mod" "$B/x/c.ips"                          # IPS, readme names the game only
+printf 'Database match: C Game (USA)\n' > "$B/x/c.txt"
+mkzip "$B/p/sub/C Translation.zip" "$B/x/c.ips" "c.ips" "$B/x/c.txt" "c.txt"
+printf '%s\t65536\tsha\tmd5\tC Game (USA)\tC Game (USA).gb\tUSA\n' "$(crc "$B/x/C.bin")" > "$XDG_DATA_HOME/curator/cartridges/test/c-index.tsv"
+cp "$B/x/c.ips" "$B/p/d.ips"; printf 'MD5: %s\n' "0123456789abcdef0123456789abcdef" > "$B/p/d.txt"   # its ROM isn't there
+cp "$B/x/c.ips" "$B/p/e.ips"                                                       # nothing says which ROM
+mkzip "$B/p/Variants.zip" "$B/x/b.ips" "Headered.ips" "$B/x/c.ips" "Unheadered.ips" "$B/x/readme.txt" "readme.txt"
+head -c 40960 /dev/urandom > "$B/x/D.bin"; cp "$B/x/D.bin" "$B/x/D.mod"; printf 'D' | dd of="$B/x/D.mod" bs=1 seek=9 conv=notrunc 2>/dev/null
+{ printf 'NES\x1a\x02\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'; cat "$B/x/D.bin"; } > "$B/x/D.nes"
+mkzip "$B/roms/zips/d.zip" "$B/x/D.nes" "D (Japan).nes"
+perl "$PL" create "$B/x/D.bin" "$B/x/D.mod" "$B/p/D Fix.bps"                    # BPS for the headerless data, ROM zipped with its header
+"$SH" batch -n --roms "$B/roms" "$B/p" > o 2>&1
+check "batch -n: says what it would do, makes nothing" has o "4 to apply, 0 there already, 1 without their ROM, 3 skipped" && [ -z "$(find "$B/roms" -name "*\[*")" ]
+"$SH" batch --roms "$B/roms" "$B/p" > o 2>&1
+check "BPS: its ROM found by the patch's own checksum" cmp -s "$B/roms/a [a].gb" "$B/x/A.mod"
+check "IPS: its ROM found by the readme's checksum, headered copy patched without the header" cmp -s "$B/roms/snes/b [B Hack v1].sfc" "$B/x/B.mod"
+check "IPS: its ROM found by the readme's No-Intro name, inside a zip" cmp -s "$B/roms/zips/C (USA) [C Translation].gb" "$B/x/C.mod"
+check "a zipped ROM unpacked when only its headerless data matches: iNES header kept" [ "$(head -c 4 "$B/roms/zips/D (Japan) [D Fix].nes")" = $'NES\x1a' ] && cmp -s <(tail -c +17 "$B/roms/zips/D (Japan) [D Fix].nes") "$B/x/D.mod"
+check "a readme's hash with no ROM: said so" has o "no ROM: $B/p/d.ips (wants md5 0123456789abcdef0123456789abcdef)"
+check "an IPS naming no ROM: skipped, said why" has o "skip: $B/p/e.ips: IPS with no ROM named"
+check "several IPS variants sharing a readme: skipped, said why" has o "Variants.zip" && has o "pick one with apply"
+check "the ROMs themselves unchanged" cmp -s "$B/roms/a.gb" "$B/x/A.bin" && cmp -s "$B/roms/snes/b.sfc" <(head -c 512 /dev/zero; cat "$B/x/B.bin")
+"$SH" batch --roms "$B/roms" --out-dir "$B/out" "$B/p/a.bps" > o 2>&1
+check "--out-dir: the copies go there" cmp -s "$B/out/a [a].gb" "$B/x/A.mod"
+"$SH" batch --roms "$B/roms" "$B/p" > o 2>&1
+check "again: what's there already is skipped" has o "0 applied, 4 there already"
 
 echo "== create"
 "$SH" create rom.bin grown.bin made.bps > o 2>&1
