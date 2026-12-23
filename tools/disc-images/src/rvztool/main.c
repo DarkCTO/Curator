@@ -131,6 +131,7 @@ int main(int argc, char **argv)
         int bad = 0;
         rvz_decode(argv[2], &k, &bad);
         if (bad) die("%s: %d Wii hash group(s) don't match the partition's H3 table", argv[2], bad);
+        if (rvz_scrubbed_groups) printf("scrubbed_groups\t%u\n", rvz_scrubbed_groups);
         printf("verify\tok\n");
         return 0;
     }

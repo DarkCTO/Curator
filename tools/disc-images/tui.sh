@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # curator-tool-name: Disc images
-# curator-tool-desc: Compress disc games: CD/DVD/Dreamcast images to CHD, GameCube/Wii to RVZ, Wii U to WUX, and back
+# curator-tool-desc: Compress disc games: CD/DVD/Dreamcast images to CHD, GameCube/Wii to RVZ, Wii U to WUX, and back; Wii to WBFS
 #
 # tui.sh - menu for disc.sh.
 #
 #   Compress    a folder (or one image): .cue/.bin, .gdi and .iso become
-#               CHD, GameCube and Wii images RVZ, Wii U .wud WUX;
-#               previewed first; each
-#               original is deleted only once the new file checks out
+#               CHD, GameCube and Wii images (and WBFS) RVZ, Wii U .wud
+#               WUX; previewed first; each original is deleted only once
+#               the new file checks out
 #   Decompress  .chd/.rvz/.wux back to the images they were, byte for byte
-#   Verify      read .chd/.rvz/.wux files all through and check them
+#               (a .wbfs to its scrubbed .iso)
+#   WBFS        Wii games to .wbfs for a USB loader on a Wii (copies)
+#   Verify      read .chd/.rvz/.wux/.wbfs files all through and check them
 #   Info        what one image holds
 #   Setup       games folder, the Wii key, logs
 #
@@ -141,7 +143,7 @@ pick_target() {
 convert_screen() {   # convert_screen compress|decompress
     local cmd="$1" title re t extra="" mode=""
     local -a opts=()
-    if [ "$cmd" = compress ]; then title="Compress"; re='\.(cue|gdi|iso|gcm|wud)$'; else title="Decompress"; re='\.(chd|rvz|wux)$'; fi
+    if [ "$cmd" = compress ]; then title="Compress"; re='\.(cue|gdi|iso|gcm|wud|wbfs)$'; else title="Decompress"; re='\.(chd|rvz|wux|wbfs)$'; fi
     t="$(pick_target "$title" "$re")" || return
     if [ "$cmd" = compress ]; then
         mode="$(tui_menu "$title" "A .iso that isn't GameCube/Wii becomes a CD CHD, or a DVD one when it's a PSP disc or bigger than a CD. PS2 discs can be either (Redump's list says which)." \
@@ -158,15 +160,27 @@ convert_screen() {   # convert_screen compress|decompress
     run_job "$title" "$cmd" "$DISC_SH" "$cmd" "${opts[@]+"${opts[@]}"}" "$t"
 }
 
+wbfs_screen() {
+    local t split
+    t="$(pick_target "WBFS" '\.(iso|rvz)$')" || return
+    split="$(tui_menu "WBFS" "Where will the WBFS files go? A FAT32 drive can't hold a file over 4 GiB." \
+        "whole" "One file per game (an exFAT/NTFS/ext drive, or a game under 4 GiB)" \
+        "split" "Pieces of 4 GiB (x.wbfs, x.wbf1...) for a FAT32 drive")" || return
+    local -a opts=(); [ "$split" = split ] && opts+=(--split)
+    show_output "WBFS: what would be done" "$DISC_SH" wbfs -n "${opts[@]+"${opts[@]}"}" "$t"
+    tui_yesno "WBFS" "Go ahead? Each .wbfs goes next to its image, which is kept: a WBFS holds only the blocks the game uses, not the whole disc. Needs the Wii common key (Setup)." || return
+    run_job "WBFS" wbfs "$DISC_SH" wbfs "${opts[@]+"${opts[@]}"}" "$t"
+}
+
 verify_screen() {
     local t
-    t="$(pick_target "Verify" '\.(chd|rvz|wux)$')" || return
+    t="$(pick_target "Verify" '\.(chd|rvz|wux|wbfs)$')" || return
     run_job "Verify" verify "$DISC_SH" verify "$t"
 }
 
 info_screen() {
     local f
-    f="$(browse_file "Info" "$(games_dir)" '\.(chd|rvz|wux|iso|gcm|wud|cue|gdi)$')" || return
+    f="$(browse_file "Info" "$(games_dir)" '\.(chd|rvz|wux|wbfs|iso|gcm|wud|cue|gdi)$')" || return
     show_output "$(basename "$f")" "$DISC_SH" info "$f"
 }
 
@@ -185,7 +199,7 @@ setup_screen() {
         choice="$(tui_menu "Setup" "Settings: $(tui_tilde "$CONF")" \
             "folder" "Games folder (where the pickers start): $(tui_tilde "$(games_dir)")" \
             "keep"   "Keep the originals after converting: $([ "$KEEP" -eq 1 ] && echo yes || echo "no (deleted once checked)")" \
-            "wiikey" "Wii common key (to compress Wii images): $([ -s "$WII_KEY" ] && echo "set" || echo "not set")" \
+            "wiikey" "Wii common key (to compress Wii images, make WBFS): $([ -s "$WII_KEY" ] && echo "set" || echo "not set")" \
             "logs"   "Logs of past runs")" || return
         case "$choice" in
             folder) d="$(tui_pick_dir "Your games folder" "$(games_dir)")" && { GAMES_DIR="$d"; save_settings; } ;;
@@ -205,11 +219,13 @@ main() {
 Games folder: $(tui_tilde "$(games_dir)")" \
             "Compress"   "Disc images to CHD / RVZ / WUX (previewed first)" \
             "Decompress" "CHD / RVZ / WUX back to the original images" \
-            "Verify"     "Read CHD / RVZ / WUX files through and check them" \
+            "WBFS"       "Wii games to WBFS for a USB loader on a Wii (copies)" \
+            "Verify"     "Read CHD / RVZ / WUX / WBFS files through and check them" \
             "Info"       "What an image holds" \
             "Setup"      "Games folder, keep originals, Wii key, logs")" || break
         case "$choice" in
             Compress)   convert_screen compress ;;
+            WBFS)       wbfs_screen ;;
             Decompress) convert_screen decompress ;;
             Verify)     verify_screen ;;
             Info)       info_screen ;;

@@ -136,6 +136,8 @@ struct sink {
     u32 crc;
     u64 pos;
 };
+/* groups whose hashes don't match because blocks were zeroed (scrubbed), counted by rvz_decode */
+extern u32 rvz_scrubbed_groups;
 int rvz_decode(const char *in, sink_t *s, int *h3_bad);
 int rvz_info(const char *in);
 int is_rvz(const char *in);

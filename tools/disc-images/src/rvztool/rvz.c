@@ -1138,6 +1138,8 @@ static int cmp_region(const void *a, const void *b)
     return x->off < y->off ? -1 : x->off > y->off;
 }
 
+u32 rvz_scrubbed_groups;
+
 int rvz_decode(const char *path, sink_t *k, int *h3_bad)
 {
     rvz_t r;
@@ -1294,15 +1296,22 @@ int rvz_decode(const char *path, sink_t *k, int *h3_bad)
                 if (b >= BLOCKS_PER_GROUP || o + 20 > BLOCK_HEADER_SIZE) die("%s: bad hash exception", path);
                 memcpy((u8 *)&hb[b] + o, gexc[x].hash, 20);
             }
+            int zero_blocks = 0;
+            for (u64 b = 0; b < in_group; b++) {
+                wii_encrypt_block(key, &hb[b], dec[b], enc);
+                if (enc[0] == 0 && !memcmp(enc, enc + 1, BLOCK_TOTAL_SIZE - 1)) zero_blocks++;
+                sink_write(k, &r, ((u64)first + g * BLOCKS_PER_GROUP + b) * BLOCK_TOTAL_SIZE, enc, BLOCK_TOTAL_SIZE);
+            }
             if (h3) {
                 u64 pg = ((u64)first - p_first) / BLOCKS_PER_GROUP + g;
                 u8 h[20];
                 sha1(hb[0].h2, sizeof hb[0].h2, h);
-                if (pg * 20 + 20 <= 0x18000 && memcmp(h, h3 + pg * 20, 20) != 0 && h3_bad) (*h3_bad)++;
-            }
-            for (u64 b = 0; b < in_group; b++) {
-                wii_encrypt_block(key, &hb[b], dec[b], enc);
-                sink_write(k, &r, ((u64)first + g * BLOCKS_PER_GROUP + b) * BLOCK_TOTAL_SIZE, enc, BLOCK_TOTAL_SIZE);
+                /* a group with zeroed 32 KiB blocks was scrubbed (a WBFS or
+                 * scrubbed image): its hashes can't match, that isn't damage */
+                if (pg * 20 + 20 <= 0x18000 && memcmp(h, h3 + pg * 20, 20) != 0) {
+                    if (zero_blocks) rvz_scrubbed_groups++;
+                    else if (h3_bad) (*h3_bad)++;
+                }
             }
         }
         (void)next_chunk;

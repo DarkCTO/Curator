@@ -4,7 +4,9 @@
  * partition (made-up keys). No game data.
  *
  *   mkdisc gc <out.iso>
- *   mkdisc wii <out.iso> <common key file to write>
+ *   mkdisc wii <out.iso> <common key file to write> [big]
+ * big: an 80 MiB Wii disc whose files leave whole 2 MiB stretches unused
+ * (for wbfs_test.sh: a WBFS keeps only what's used).
  */
 #include "../src/rvztool/common.h"
 
@@ -115,7 +117,8 @@ int main(int argc, char **argv)
         return 0;
     }
     if (argc >= 4 && !strcmp(argv[1], "wii")) {
-        const u64 nblocks = 64 * 3 + 20, poff = 0x50000, doff = 0x20000;
+        int big = argc >= 5 && !strcmp(argv[4], "big");
+        const u64 nblocks = big ? 64 * 40 + 20 : 64 * 3 + 20, poff = 0x50000, doff = 0x20000;
         u64 dstart = poff + doff, dsize = nblocks * BLOCK_TOTAL_SIZE;
         u64 size = dstart + dsize + 0x40000 + 0x123 * 4;
         u8 *d = xcalloc(1, size);
@@ -149,10 +152,19 @@ int main(int argc, char **argv)
         /* the decrypted partition */
         u64 dec_size = nblocks * BLOCK_DATA_SIZE;
         u8 *dec = xcalloc(1, dec_size);
-        file_t files[] = {{0x10000, 0x30000, 0}, {0x48000, 0x12345 & ~3ull, 1}, {0x200000, 0x5000, 0}, {0x5F0000, 0x3333, 0}};
-        build_fs(dec, dec_size, 0x8000, files, 4, 2, 0x300000, 0x3C0000);
+        file_t files[] = {{0x10000, 0x30000, 0}, {0x48000, 0x12345 & ~3ull, 1}, {0x200000, 0x5000, 0}, {0x5F0000, 0x3333, 0},
+                          {0x2000000, 0x123456 & ~3ull, 0}, {0x4400000, 0x1000, 1}};
+        build_fs(dec, dec_size, 0x8000, files, big ? 6 : 4, 2, 0x300000, 0x3C0000);
         memcpy(dec, "RTSP01", 6);
         put32(dec + 0x18, WII_MAGIC);
+        if (big) {   /* an apploader (0x2440: 0x1000 bytes of code) and a main.dol at 0x4000 */
+            memset(dec + 0x2440, 0, 0x20);
+            put32(dec + 0x2440 + 0x14, 0x1000);
+            put32(dec + 0x420, 0x4000 >> 2);
+            memset(dec + 0x4000, 0, 0x100);
+            put32(dec + 0x4000, 0x100);          /* text0 at +0x100, 0x2000 bytes */
+            put32(dec + 0x4000 + 0x90, 0x2000);
+        }
         /* hash, add irregularities (a wrong H0, a non-zero padding byte), encrypt */
         u64 groups = div_up(nblocks, BLOCKS_PER_GROUP);
         u8(*gd)[BLOCK_DATA_SIZE] = xmalloc(BLOCKS_PER_GROUP * BLOCK_DATA_SIZE);
@@ -173,6 +185,6 @@ int main(int argc, char **argv)
         write_file(argv[3], common, 16);
         return 0;
     }
-    fputs("usage: mkdisc gc <out> | mkdisc wii <out> <keyfile>\n", stderr);
+    fputs("usage: mkdisc gc <out> | mkdisc wii <out> <keyfile> [big]\n", stderr);
     return 2;
 }

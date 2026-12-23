@@ -11,6 +11,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+/* the name errors start with (wbfstool, which shares this file, sets its own) */
+__attribute__((weak)) const char *g_prog = "rvztool";
+
 void *xmalloc(size_t n)
 {
     void *p = malloc(n ? n : 1);
@@ -29,7 +32,7 @@ void die(const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    fputs("rvztool: ", stderr);
+    fprintf(stderr, "%s: ", g_prog);
     vfprintf(stderr, fmt, ap);
     fputc('\n', stderr);
     va_end(ap);
@@ -40,7 +43,7 @@ void warnx(const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    fputs("rvztool: ", stderr);
+    fprintf(stderr, "%s: ", g_prog);
     vfprintf(stderr, fmt, ap);
     fputc('\n', stderr);
     va_end(ap);

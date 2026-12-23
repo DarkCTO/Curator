@@ -15,3 +15,5 @@
 *.part
 *.wud
 *.wux
+*.wbfs
+*.wbf[1-9]
