@@ -1,0 +1,15 @@
+# Built binaries and objects (make -C src/chdtool, src/rvztool; disc.sh builds them)
+/bin/
+*.o
+# Logs written by the menu (tui.sh)
+/logs/
+# Disc images: never commit (the tests make their own in a temp folder)
+*.chd
+*.rvz
+*.iso
+*.gcm
+*.bin
+*.cue
+*.gdi
+*.raw
+*.part
