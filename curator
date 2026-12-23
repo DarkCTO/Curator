@@ -130,7 +130,7 @@ G_GEN=0
 games_scan() {
     local tmp dir tname kind a b c line n=0 f r key
     tmp="$(mktemp -d)"
-    G_TOOL=(); G_TNAME=(); G_ID=(); G_NAME=(); G_SUM=(); G_TITLE=(); G_FILES=(); G_FILTERED=(); G_ERRORS=()
+    G_TOOL=(); G_TNAME=(); G_ID=(); G_NAME=(); G_SUM=(); G_TITLE=(); G_FILES=(); G_FILTERED=(); G_SYS=(); G_ERRORS=()
     G_GEN=$((G_GEN + 1))
     TUI_BACKTITLE="Curator > Games"
     local -a tools=(); local pid k=0 pn pt pwhat pitem pct intro
@@ -182,6 +182,9 @@ games_scan() {
         done < <(sort -f -t$'\t' -k1,1 -k5,5 "$tmp/groups")
     fi
     rm -rf "$tmp"
+    # each game's ES-DE system (Games can list one system's only)
+    T_SYS=(); T_GEN=(); G_SYS=()
+    for (( n = 0; n < ${#G_ID[@]}; n++ )); do game_system_of "$n"; G_SYS[n]="${SYS:--}"; done
 }
 
 games_set_dir() {
@@ -197,14 +200,49 @@ games_set_dir() {
 # "curator-esde-system", or for a tool covering many systems
 # ("curator-esde-generic: yes", or several "curator-esde-system" lines)
 # the start of the game's id (<system>/...)
-game_system() {
-    local tui="$CURATOR_ROOT/tools/${G_TOOL[$1]}/tui.sh" s all pre="${G_ID[$1]%%/*}"
-    all="$(sed -n 's/^# curator-esde-system: *//p' "$tui")"
-    s="$(printf '%s\n' "$all" | head -n1)"
-    if [ "$(printf '%s\n' "$all" | grep -c .)" -gt 1 ] && [ "$pre" != "${G_ID[$1]}" ] \
-        && printf '%s\n' "$all" | grep -qxF -- "$pre"; then s="$pre"; fi
-    if [ -z "$s" ] && grep -q '^# curator-esde-generic: *yes' "$tui"; then s="$pre"; fi
-    printf '%s' "$s"
+game_system() { game_system_of "$1"; printf '%s' "$SYS"; }
+
+# game_system_of <i> - the same, in SYS (no subshell: Games asks it for
+# every game). Each tool's header is read once per scan (T_SYS, T_GEN).
+declare -A T_SYS=() T_GEN=()
+game_system_of() {
+    local t="${G_TOOL[$1]}" tui pre="${G_ID[$1]%%/*}"
+    if [ -z "${T_GEN[$t]:-}" ]; then
+        tui="$CURATOR_ROOT/tools/$t/tui.sh"
+        T_SYS[$t]="$(sed -n 's/^# curator-esde-system: *//p' "$tui")"
+        if grep -q '^# curator-esde-generic: *yes' "$tui"; then T_GEN[$t]=1; else T_GEN[$t]=0; fi
+    fi
+    SYS="${T_SYS[$t]%%$'\n'*}"
+    if [[ "${T_SYS[$t]}" == *$'\n'* ]] && [ "$pre" != "${G_ID[$1]}" ] \
+        && [[ $'\n'"${T_SYS[$t]}"$'\n' == *$'\n'"$pre"$'\n'* ]]; then SYS="$pre"; fi
+    if [ -z "$SYS" ] && [ "${T_GEN[$t]}" = 1 ]; then SYS="$pre"; fi
+}
+
+# system_name <system> - ES-DE's full name for it (other-systems' list), in SYSNAME
+declare -A SYS_NAMES=()
+system_name() {
+    local a b _
+    if [ "${#SYS_NAMES[@]}" -eq 0 ] && [ -f "$CURATOR_ROOT/tools/other-systems/systems.tsv" ]; then
+        while IFS=$'\t' read -r a b _; do [[ "$a" == \#* || -z "$a" ]] || SYS_NAMES[$a]="$b"; done < "$CURATOR_ROOT/tools/other-systems/systems.tsv"
+    fi
+    SYSNAME="${SYS_NAMES[$1]:-$1}"
+}
+
+# system_filter_screen - picks the system Games lists (G_SYSF; empty: all)
+G_SYSF=""
+system_filter_screen() {
+    local i choice s
+    local -A cnt=()
+    for (( i = 0; i < ${#G_ID[@]}; i++ )); do s="${G_SYS[i]:-}"; cnt[${s:--}]=$(( ${cnt[${s:--}]:-0} + 1 )); done
+    local -a items=("@all" "All systems (${#G_ID[@]} games)")
+    while IFS= read -r s; do
+        [ -n "$s" ] || continue
+        if [ "$s" = - ]; then SYSNAME="No system"; else system_name "$s"; fi
+        items+=("$s" "$SYSNAME  ($s, ${cnt[$s]} game(s))")
+    done < <(printf '%s\n' "${!cnt[@]}" | sort)
+    TUI_BACKTITLE="Curator > Games"
+    choice="$(tui_menu "Games: system" "List the games of one system only (ES-DE's system names; the filter stays until you change it or leave Curator)." "${items[@]}")" || return
+    if [ "$choice" = "@all" ]; then G_SYSF=""; else G_SYSF="$choice"; fi
 }
 
 # player_tool - the tui.sh of the first tool that plays games
@@ -306,6 +344,7 @@ filtered_screen() {
     local -a items=()
     for (( i = 0; i < ${#G_ID[@]}; i++ )); do
         [ "${G_FILTERED[i]}" = 1 ] || continue
+        [ -z "$G_SYSF" ] || [ "${G_SYS[i]}" = "$G_SYSF" ] || continue
         game_label "$i"; items+=("$((i + 1))" "[${G_TNAME[i]}] $LABEL")
     done
     [ "${#items[@]}" -gt 0 ] || return
@@ -333,11 +372,16 @@ games_menu() {
         local -A fam=() famn=()
         for (( i = 0; i < ${#G_ID[@]}; i++ )); do
             [ -n "${G_TITLE[i]}" ] && [ "${G_FILTERED[i]}" = 0 ] || continue
+            [ -z "$G_SYSF" ] || [ "${G_SYS[i]}" = "$G_SYSF" ] || continue
             k="${G_TOOL[i]}"$'\t'"${G_TITLE[i]}"; fam[$k]+="$i "; famn[$k]=$(( ${famn[$k]:-0} + 1 ))
         done
-        local -a items=("folder" "Folder: $(tui_tilde "$GAMES_DIR") (change; also in Setup)" "rescan" "Scan again")
+        local sysl="all"
+        if [ -n "$G_SYSF" ]; then system_name "$G_SYSF"; sysl="$SYSNAME ($G_SYSF)"; fi
+        local -a items=("folder" "Folder: $(tui_tilde "$GAMES_DIR") (change; also in Setup)" "rescan" "Scan again" \
+                        "system" "System: $sysl (pick one to list only its games)")
         local -A shown=(); n=0; local nfilt=0
         for (( i = 0; i < ${#G_ID[@]}; i++ )); do
+            [ -z "$G_SYSF" ] || [ "${G_SYS[i]}" = "$G_SYSF" ] || continue
             [ "${G_FILTERED[i]}" = 1 ] && { nfilt=$((nfilt + 1)); continue; }   # under "Filtered"
             k="${G_TOOL[i]}"$'\t'"${G_TITLE[i]}"
             if [ -n "${G_TITLE[i]}" ] && [ "${famn[$k]}" -ge 2 ]; then
@@ -353,10 +397,11 @@ games_menu() {
         [ "$nfilt" -eq 0 ] || items+=("filtered" "Filtered: $nfilt game(s) a filter moved out of the front ends (to put back)")
         [ "${#G_ERRORS[@]}" -eq 0 ] || items+=("problems" "${#G_ERRORS[@]} file(s) couldn't be read")
         tui_gauge_close
-        choice="$(tui_menu "Games" "$n game(s) in your library, from every tool (versions of a game, such as its regions, are listed together). Pick one to play it, or for its files and what you can do with them." "${items[@]}")" || return
+        choice="$(tui_menu "Games" "$n game(s) in your library$([ -n "$G_SYSF" ] && echo " for $sysl"), from every tool (versions of a game, such as its regions, are listed together). Pick one to play it, or for its files and what you can do with them." "${items[@]}")" || return
         case "$choice" in
             folder)   games_set_dir && games_scan ;;
             rescan)   games_scan ;;
+            system)   system_filter_screen ;;
             problems) tui_msg "Unreadable files" "$(printf '%s\n' "${G_ERRORS[@]}")" ;;
             filtered) filtered_screen ;;
             t*)       i="${choice#t}"; k="${G_TOOL[i]}"$'\t'"${G_TITLE[i]}"; read -r -a members <<< "${fam[$k]}"; family_screen "${members[@]}" ;;

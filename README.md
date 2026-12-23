@@ -33,7 +33,7 @@ them as their default folders; each tool can still be pointed elsewhere in
 its own Setup.
 
 **Games** uses the games folder (it asks for one if it isn't set), runs every tool's scan over it and its
-subfolders, and lists every game it found, by title. Each system's games are expected in a subfolder named after its ES-DE system (the `<name>` in ES-DE's `es_systems.xml`, any case, e.g. `ROMS/switch`, `ROMS/nes`, `ROMS/psx`): each tool scans just its own subfolder, ES-DE gets each one as that system, and systems without a Curator tool of their own are found that way too (Other systems). Pick a game for one
+subfolders, and lists every game it found, by title. Each system's games are expected in a subfolder named after its ES-DE system (the `<name>` in ES-DE's `es_systems.xml`, any case, e.g. `ROMS/switch`, `ROMS/nes`, `ROMS/psx`): each tool scans just its own subfolder, ES-DE gets each one as that system, and systems without a Curator tool of their own are found that way too (Other systems). **System** at the top of the list shows one system's games only (by its ES-DE name, with how many games each has), until you pick All systems again. Pick a game for one
 menu with **Play** at the top, then its files and the operations its tool
 offers for the whole game (for Switch: check, merge, group, ungroup); pick a file for
 the per-file ones (check, components such as each NCA, compress, decrypt,
