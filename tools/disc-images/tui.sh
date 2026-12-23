@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # curator-tool-name: Disc images
-# curator-tool-desc: Compress disc games: CD/DVD/Dreamcast images to CHD, GameCube/Wii to RVZ, and back
+# curator-tool-desc: Compress disc games: CD/DVD/Dreamcast images to CHD, GameCube/Wii to RVZ, Wii U to WUX, and back
 #
 # tui.sh - menu for disc.sh.
 #
 #   Compress    a folder (or one image): .cue/.bin, .gdi and .iso become
-#               CHD, GameCube and Wii images RVZ; previewed first; each
+#               CHD, GameCube and Wii images RVZ, Wii U .wud WUX;
+#               previewed first; each
 #               original is deleted only once the new file checks out
-#   Decompress  .chd/.rvz back to the images they were, byte for byte
-#   Verify      read .chd/.rvz files all through and check them
+#   Decompress  .chd/.rvz/.wux back to the images they were, byte for byte
+#   Verify      read .chd/.rvz/.wux files all through and check them
 #   Info        what one image holds
 #   Setup       games folder, the Wii key, logs
 #
@@ -140,7 +141,7 @@ pick_target() {
 convert_screen() {   # convert_screen compress|decompress
     local cmd="$1" title re t extra="" mode=""
     local -a opts=()
-    if [ "$cmd" = compress ]; then title="Compress"; re='\.(cue|gdi|iso|gcm)$'; else title="Decompress"; re='\.(chd|rvz)$'; fi
+    if [ "$cmd" = compress ]; then title="Compress"; re='\.(cue|gdi|iso|gcm|wud)$'; else title="Decompress"; re='\.(chd|rvz|wux)$'; fi
     t="$(pick_target "$title" "$re")" || return
     if [ "$cmd" = compress ]; then
         mode="$(tui_menu "$title" "A .iso that isn't GameCube/Wii becomes a CD CHD, or a DVD one when it's a PSP disc or bigger than a CD. PS2 discs can be either (Redump's list says which)." \
@@ -159,13 +160,13 @@ convert_screen() {   # convert_screen compress|decompress
 
 verify_screen() {
     local t
-    t="$(pick_target "Verify" '\.(chd|rvz)$')" || return
+    t="$(pick_target "Verify" '\.(chd|rvz|wux)$')" || return
     run_job "Verify" verify "$DISC_SH" verify "$t"
 }
 
 info_screen() {
     local f
-    f="$(browse_file "Info" "$(games_dir)" '\.(chd|rvz|iso|gcm|cue|gdi)$')" || return
+    f="$(browse_file "Info" "$(games_dir)" '\.(chd|rvz|wux|iso|gcm|wud|cue|gdi)$')" || return
     show_output "$(basename "$f")" "$DISC_SH" info "$f"
 }
 
@@ -200,11 +201,11 @@ main() {
     local choice quit="Back"
     [ "$STANDALONE" -eq 1 ] && quit="Quit"
     while true; do
-        choice="$(TUI_CANCEL_LABEL="$quit" tui_menu "Disc images" "CHD for CD, DVD and Dreamcast games (PlayStation, Saturn, PC Engine CD, PS2, PSP...), RVZ for GameCube and Wii (Dolphin). Both go back to the original images byte for byte.
+        choice="$(TUI_CANCEL_LABEL="$quit" tui_menu "Disc images" "CHD for CD, DVD and Dreamcast games (PlayStation, Saturn, PC Engine CD, PS2, PSP...), RVZ for GameCube and Wii (Dolphin), WUX for Wii U (Cemu). All go back to the original images byte for byte.
 Games folder: $(tui_tilde "$(games_dir)")" \
-            "Compress"   "Disc images to CHD / RVZ (previewed first)" \
-            "Decompress" "CHD / RVZ back to the original images" \
-            "Verify"     "Read CHD / RVZ files through and check them" \
+            "Compress"   "Disc images to CHD / RVZ / WUX (previewed first)" \
+            "Decompress" "CHD / RVZ / WUX back to the original images" \
+            "Verify"     "Read CHD / RVZ / WUX files through and check them" \
             "Info"       "What an image holds" \
             "Setup"      "Games folder, keep originals, Wii key, logs")" || break
         case "$choice" in

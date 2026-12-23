@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # disc.sh - compresses disc games: CD and DVD images to CHD, GameCube and
-# Wii images to RVZ (what Dolphin plays). And back, byte for byte.
+# Wii images to RVZ (what Dolphin plays), Wii U images to WUX (what Cemu
+# plays). And back, byte for byte.
 #
 # Usage: disc.sh compress [-n] [--keep] [--cd|--dvd] [-j <threads>] <file-or-folder>...
 #        disc.sh decompress [-n] [--keep] <file-or-folder>...
@@ -14,6 +15,7 @@
 #                 .iso / .gcm, GameCube or Wii (by its magic word)   RVZ
 #                 .iso, PSP or larger than a CD (80 minutes)         CHD (DVD)
 #                 .iso, any other                                     CHD (CD)
+#                 .wud (Wii U)                                         WUX
 #               --cd / --dvd: make every .iso a CD / DVD CHD (PS2 discs
 #               are either; Redump's list says which).
 #               The new file is read back and its tracks' checksums
@@ -22,13 +24,13 @@
 #               A Wii image needs the Wii common key (16 bytes) in
 #               ~/.config/curator/wii-keys.bin, or $CURATOR_WII_KEYS.
 #               NKit images are skipped: they aren't the real disc.
-#   decompress  every .chd/.rvz back to what it was: a CD CHD to .cue +
+#   decompress  every .chd/.rvz/.wux back to what it was: a CD CHD to .cue +
 #               one .bin per track (Redump's names), a GD-ROM one to .gdi,
 #               a DVD one, a CD one of one 2048-byte data track (made from
-#               an .iso) and an RVZ to .iso. Checked the same way before
+#               an .iso) and an RVZ to .iso, a WUX to .wud. Checked the same way before
 #               the compressed file is deleted (--keep: never).
-#   info        what a .chd/.rvz/.iso holds
-#   verify      reads a .chd/.rvz all through and checks its checksums
+#   info        what a .chd/.rvz/.wux/.iso/.wud holds
+#   verify      reads a .chd/.rvz/.wux all through and checks its checksums
 #   -n          say what would be done, do nothing
 #   -j          threads (default: all)
 #
@@ -38,6 +40,7 @@ export LC_ALL=C
 D_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 CHDTOOL="$D_DIR/bin/chdtool"
 RVZTOOL="$D_DIR/bin/rvztool"
+WUXTOOL="$D_DIR/bin/wuxtool"
 usage() { sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 die() { echo "$1" >&2; exit 1; }
 CD_MAX=$((360000 * 2048))   # an 80-minute CD of 2048-byte sectors
@@ -115,17 +118,18 @@ compress_one() {
         *.cue) kind=cd; mapfile -t -O 1 parts < <(cue_files "$src") ;;
         *.gdi) kind=gd; mapfile -t -O 1 parts < <(gdi_files "$src") ;;
         *.iso|*.gcm) kind="$(iso_kind "$src")" ;;
+        *.wud) kind=wux ;;
         *) return ;;
     esac
     case "${src,,}" in *.nkit.*) echo "$src: an NKit image (not the real disc; restore it with NKit first), skipped"; SKIPPED=$((SKIPPED + 1)); return ;; esac
-    if [ "$kind" = rvz ]; then out="${src%.*}.rvz"; else out="${src%.*}.chd"; fi
+    case "$kind" in rvz|wux) out="${src%.*}.$kind" ;; *) out="${src%.*}.chd" ;; esac
     for f in "${parts[@]}"; do
         [ -f "$f" ] || { echo "$src"; fail "it names $(basename "$f"), which isn't there"; return; }
         sizes=$((sizes + $(fsize "$f")))
     done
     if [ -e "$out" ]; then echo "$(basename "$out") is there already, skipped"; SKIPPED=$((SKIPPED + 1)); return; fi
     local what
-    case "$kind" in cd) what="CHD (CD)" ;; gd) what="CHD (GD-ROM)" ;; dvd) what="CHD (DVD)" ;; rvz) what="RVZ" ;; esac
+    case "$kind" in cd) what="CHD (CD)" ;; gd) what="CHD (GD-ROM)" ;; dvd) what="CHD (DVD)" ;; rvz) what="RVZ" ;; wux) what="WUX" ;; esac
     echo "$src"
     echo "  -> $(basename "$out"): $what, from $((${#parts[@]})) file(s), $(human "$sizes")"
     [ "$DRY" -eq 1 ] && return
@@ -133,6 +137,7 @@ compress_one() {
         cd|gd) tool="$CHDTOOL"; cmd=("$CHDTOOL" create-cd "${JOBS[@]}" "$src" "$out") ;;
         dvd)   tool="$CHDTOOL"; cmd=("$CHDTOOL" create-dvd "${JOBS[@]}" "$src" "$out") ;;
         rvz)   tool="$RVZTOOL"; cmd=("$RVZTOOL" compress "${JOBS[@]}" "$src" "$out") ;;
+        wux)   tool="$WUXTOOL"; cmd=("$WUXTOOL" compress "$src" "$out") ;;
     esac
     "${cmd[@]}" || { rm -f "$out" "$out.part"; fail "couldn't make $(basename "$out")"; return; }
     if ! same_hashes "$tool" "$src" "$out"; then
@@ -147,7 +152,7 @@ compress_one() {
 
 cmd_compress() {
     local f; local -a list=() srcs=()
-    mapfile -t list < <(find_images '\.(cue|gdi|iso|gcm)$' "$@")
+    mapfile -t list < <(find_images '\.(cue|gdi|iso|gcm|wud)$' "$@")
     # an image a .cue or .gdi names isn't compressed on its own
     declare -A owned=()
     for f in "${list[@]}"; do
@@ -157,9 +162,10 @@ cmd_compress() {
         esac
     done
     for f in "${list[@]}"; do [ -n "${owned[$(readlink -f "$f")]:-}" ] || srcs+=("$f"); done
-    [ "${#srcs[@]}" -gt 0 ] || { echo "No disc images (.cue, .gdi, .iso, .gcm) there."; return 0; }
+    [ "${#srcs[@]}" -gt 0 ] || { echo "No disc images (.cue, .gdi, .iso, .gcm, .wud) there."; return 0; }
     for f in "${srcs[@]}"; do
-        if [[ "${f,,}" =~ \.(iso|gcm)$ ]] && [ "$(iso_kind "$f")" = rvz ]; then build rvztool; else build chdtool; fi
+        if [[ "${f,,}" == *.wud ]]; then build wuxtool
+        elif [[ "${f,,}" =~ \.(iso|gcm)$ ]] && [ "$(iso_kind "$f")" = rvz ]; then build rvztool; else build chdtool; fi
         compress_one "$f"
     done
 }
@@ -184,6 +190,9 @@ decompress_one() {
         *.rvz)
             tool="$RVZTOOL"; out="${src%.*}.iso"
             cmd=("$RVZTOOL" decompress "$src" "$out") ;;
+        *.wux)
+            tool="$WUXTOOL"; out="${src%.*}.wud"
+            cmd=("$WUXTOOL" decompress "$src" "$out") ;;
         *) return ;;
     esac
     if [ -e "$out" ]; then echo "$(basename "$out") is there already, skipped"; SKIPPED=$((SKIPPED + 1)); return; fi
@@ -207,10 +216,10 @@ decompress_one() {
 
 cmd_decompress() {
     local f; local -a list=()
-    mapfile -t list < <(find_images '\.(chd|rvz)$' "$@")
-    [ "${#list[@]}" -gt 0 ] || { echo "No .chd or .rvz files there."; return 0; }
+    mapfile -t list < <(find_images '\.(chd|rvz|wux)$' "$@")
+    [ "${#list[@]}" -gt 0 ] || { echo "No .chd, .rvz or .wux files there."; return 0; }
     for f in "${list[@]}"; do
-        if [[ "${f,,}" == *.rvz ]]; then build rvztool; else build chdtool; fi
+        case "${f,,}" in *.rvz) build rvztool ;; *.wux) build wuxtool ;; *) build chdtool ;; esac
         decompress_one "$f"
     done
 }
@@ -253,6 +262,7 @@ case "$CMD" in
         [ $# -eq 1 ] || die "info takes one file"
         case "${1,,}" in
             *.rvz|*.gcm) build rvztool; exec "$RVZTOOL" info "$1" ;;
+            *.wux|*.wud) build wuxtool; exec "$WUXTOOL" info "$1" ;;
             *.iso) if [ "$(iso_kind "$1")" = rvz ]; then build rvztool; exec "$RVZTOOL" info "$1"; fi
                    build chdtool; echo "kind	$(iso_kind "$1")"; exec "$CHDTOOL" hash "$1" ;;
             *.cue|*.gdi) build chdtool; exec "$CHDTOOL" hash "$1" ;;
@@ -260,9 +270,13 @@ case "$CMD" in
         esac ;;
     verify)
         [ $# -gt 0 ] || die "Which files or folders?"
-        mapfile -t list < <(find_images '\.(chd|rvz)$' "$@")
+        mapfile -t list < <(find_images '\.(chd|rvz|wux)$' "$@")
         for f in "${list[@]}"; do
-            if [[ "${f,,}" == *.rvz ]]; then build rvztool; t="$RVZTOOL"; else build chdtool; t="$CHDTOOL"; fi
+            case "${f,,}" in
+                *.rvz) build rvztool; t="$RVZTOOL" ;;
+                *.wux) build wuxtool; t="$WUXTOOL" ;;
+                *) build chdtool; t="$CHDTOOL" ;;
+            esac
             if "$t" verify "$f" > /dev/null; then echo "ok      $f"; DONE=$((DONE + 1)); else echo "BROKEN  $f"; FAILED=$((FAILED + 1)); fi
         done
         echo; echo "$DONE ok, $FAILED broken"
