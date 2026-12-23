@@ -79,8 +79,10 @@ These work as in the NES tool (see its README) and share its code
 - **Group** puts the versions of each game (No-Intro's Parent/Clone list)
   into one folder. **Ungroup** moves them back out.
 - **Filter** moves games into `filtered/` by tag, by older revision, or by
-  1G1R (one version of each game, in your region order). **Unfilter** puts
-  them back.
+  1G1R (one version of each game, in your region order, chosen as retool
+  does with its clone lists; see the NES tool's README). retool has clone
+  lists for every system here except the SuperGrafx, Neo Geo Pocket and
+  Game.com, which use the Parent/Clone list. **Unfilter** puts them back.
 
 Filter and Unfilter work on one system's folder at a time. The menu asks
 which system when it's working on all of them.

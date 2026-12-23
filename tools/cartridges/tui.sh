@@ -371,7 +371,7 @@ filter_screen() {
     if [ "$FILTER_ONE" -eq 1 ]; then
         # the order: the region and language tags here, most files first, as a hint
         hint="$(for t in "${!CNT[@]}"; do case "$t" in USA|Europe|Japan|World|Asia|Korea|China|Taiwan|Brazil|Australia|Canada|France|Germany|Spain|Italy|Netherlands|Sweden|Russia|UK|Hong\ Kong|Scandinavia|En|Ja|Fr|De|Es|It|Nl|Sv|Pt|Ru|Ko|Zh) printf '%s\t%s\n' "${CNT[$t]}" "$t" ;; esac; done | sort -t$'\t' -k1,1nr | cut -f2 | head -16 | paste -sd, | sed 's/,/, /g')"
-        pref="$(tui_input "One game, one ROM" "Of each game's versions (No-Intro's Parent/Clone list links them), the one kept has the tag earliest in this list; then fewer Beta/Proto/Demo tags, the newest revision, the shortest name. A game with none of these tags still keeps one version.
+        pref="$(tui_input "One game, one ROM" "What is one game: retool's clone lists (hand-made: Tengen's Tetris isn't Nintendo's), else No-Intro's Parent/Clone list. The one kept, as retool chooses: a release before a Beta/Proto/Demo or Pirate; then the tag earliest in this list; then the original before a rerelease (Virtual Console, a collection), licensed before unlicensed, the newest revision. A game with none of these tags still keeps one version.
 
 Tags here: $hint
 

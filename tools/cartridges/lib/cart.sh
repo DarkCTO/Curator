@@ -55,6 +55,7 @@ cart_use() {
     RS_PREFIX="$CART_KEY"
     RS_PC_NAME="$CART_PCNAME"; [ "$RS_PC_NAME" = - ] && RS_PC_NAME=""
     RS_INDEX="$CART_INDEX"
+    RS_DAT_NAME="$CART_DATNAME"
     return 0
 }
 
@@ -231,6 +232,7 @@ cart_dat_auto() {
 # cart_pc_auto - the newest Parent/Clone list (before grouping, filtering)
 cart_pc_auto() {
     [ "${CART_DAT_AUTO:-1}" = 1 ] || return 0
+    romset_retool_update --auto || true
     [ -n "$RS_PC_NAME" ] || return 0
     romset_pc_update --auto || true
 }

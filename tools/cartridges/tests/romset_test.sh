@@ -324,6 +324,56 @@ check "unfilter list: 1G1R, and a kept name with a comma doesn't split" grep -qx
 bash "$T/$P-unfilter.sh" --tag 1G1R "$O" > "$W/ou2" 2>&1
 check "unfilter 1G1R: those back, the Beta stays" [ -f "$O/Hero no Bouken (Japan).$EXT" ] && [ -f "$O/Zed, The (Japan).$EXT" ] && [ -f "$O/filtered/Thing (USA) (Beta).$EXT" ]
 
+echo "== 1G1R with retool's data"
+RT="$W/retool"; mkdir -p "$RT/clonelists" "$RT/config"
+export CURATOR_RETOOL_URL="file://$RT"; RS_RETOOL_URL="$CURATOR_RETOOL_URL"   # (read when romset.sh was sourced)
+CL="$(sed 's/ (Parent-Clone)$//; s/\( ([^()]*)\)*$//' <<< "$RS_PC_NAME") (No-Intro).json"
+cat > "$RT/config/internal-config.json" << 'EOF'
+{"defaultRegionOrder": {"USA": {}, "World": {}, "Europe": {}, "Japan": {}, "Asia": {}},
+ "languages": {"English": "En", "Japanese": "Ja"},
+ "ignoreTags": [], "promoteEditions": [], "budgetEditions": [["(Budget)", "string"]],
+ "modernEditions": [["\\s?\\((?:\\w*?,?\\s)*Virtual Console(?:,?\\s\\w*?)*\\)", "regex"]],
+ "demoteEditions": [["(Aftermarket)", "string"]]}
+EOF
+cat > "$RT/clonelists/$CL" << 'EOF'
+{"description": {"name": "test"}, "variants": [
+ {"group": "Sky Ace", "titles": [{"searchTerm": "Sky Ace"}, {"searchTerm": "Sora no Ace"}, {"searchTerm": "Sky Ace Plus", "priority": 2}]},
+ {"group": "Block - Tengen", "titles": [{"searchTerm": "Block (Tengen)"}]},
+ {"group": "Pirates", "titles": [{"searchTerm": "Pirate Ace (Gang) (Pirate)", "nameType": "regionFree"}]}
+]}
+EOF
+printf '{\n\t"%s": "%s",\n\t"Other - System (No-Intro).json": "00"\n}\n' "$CL" "$(sha256sum < "$RT/clonelists/$CL" | cut -d' ' -f1)" > "$RT/clonelists/hash.json"
+check "no retool data yet" not romset_retool_ready
+romset_retool_update > "$W/rt0" 2>&1
+check "retool's clone list for this system, by the Parent/Clone name" romset_retool_ready && has "$W/rt0" "clone list: $CL (3 groups)" && [ -s "$RS_RETOOL_CONF" ]
+romset_retool_update > "$W/rt1" 2>&1
+check "again: up to date" has "$W/rt1" "clone list: up to date"
+romset_retool_update --auto > "$W/rt2" 2>&1
+check "--auto: not checked again within a day, quietly" [ ! -s "$W/rt2" ]
+cp "$RS_RETOOL_CL" "$W/cl.keep"; echo '{"variants": []}' > "$RT/clonelists/$CL"; rm -f "$RS_RETOOL_CL.sha256"
+romset_retool_update > "$W/rt3" 2>&1
+check "a clone list not matching its sha256: refused, the one here kept" has "$W/rt3" "using the one here" && cmp -s "$RS_RETOOL_CL" "$W/cl.keep"
+cp "$W/cl.keep" "$RT/clonelists/$CL"; romset_retool_update > /dev/null 2>&1
+R="$W/rt"; mkdir -p "$R"
+for g in "Sky Ace (USA)" "Sora no Ace (Japan)" "Sky Ace Plus (USA)" "Block (USA)" "Block (USA) (Tengen) (Unl)" \
+         "Quest (USA) (Proto)" "Quest (Europe)" "Hop (USA) (Virtual Console)" "Hop (USA)" "Hop (Europe)" "Hop (Japan) (Rev 1) (Budget)" "Hop (Japan)" \
+         "Pirate Ace (Asia) (Gang) (Pirate)" "Pirate Ace (Asia) (Pirate)"; do mkrom "$R/$g.$EXT" 8; done
+bash "$T/$P-filter.sh" -n --one "$R" > "$W/r0" 2>&1
+check "the clone list joins differently named titles" has "$W/r0" "would filter: Sora no Ace (Japan).$EXT (1G1R (Sky Ace (USA) kept))"
+check "its priority, within a region" has "$W/r0" "would filter: Sky Ace Plus (USA).$EXT (1G1R (Sky Ace (USA) kept))"
+check "and keeps apart what it says is another game (Tengen's)" not has "$W/r0" "Block"
+check "a release in Europe before a USA prototype" has "$W/r0" "would filter: Quest (USA) (Proto).$EXT (1G1R (Quest (Europe) kept))"
+check "the original before a Virtual Console rerelease (after the region, as retool does)" has "$W/r0" "would filter: Hop (USA) (Virtual Console).$EXT (1G1R (Hop (USA) kept))" && has "$W/r0" "would filter: Hop (Europe).$EXT (1G1R (Hop (USA) kept))"
+bash "$T/$P-filter.sh" -n --one --prefer Japan "$R" > "$W/r1" 2>&1
+check "a budget edition after an older revision (retool: budget before versions)" has "$W/r1" "would filter: Hop (Japan) (Rev 1) (Budget).$EXT (1G1R (Hop (Japan) kept))"
+check "a regionFree search term: that name only, its own game" not has "$W/r0" "Pirate Ace"
+printf '{"Unrelated - System (No-Intro).json": "00"}\n' > "$RT/clonelists/hash.json"
+romset_retool_update > "$W/rt4" 2>&1
+check "retool has none for the system: the old one goes" has "$W/rt4" "retool has no clone list" && not romset_retool_ready
+bash "$T/$P-filter.sh" -n --one "$R" > "$W/r2" 2>&1
+check "without it: names without tags (Sky Ace Plus is a game of its own, the Pirate Aces one)" not has "$W/r2" "Sky Ace Plus" && has "$W/r2" "would filter: Quest (USA) (Proto).$EXT" && has "$W/r2" "would filter: Pirate Ace"
+unset CURATOR_RETOOL_URL
+
 echo
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

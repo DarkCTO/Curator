@@ -12,6 +12,8 @@
 #   RS_PC_NAME  the No-Intro Parent/Clone DAT's name
 #   RS_INDEX    its No-Intro index (crc, size, sha1, ...: to check the
 #               Parent/Clone list against)
+#   RS_DAT_NAME (optional) the No-Intro DAT's name, to find retool's clone
+#               list by when the Parent/Clone name doesn't
 #
 # Zips: romzip.pl (next to this file) writes them. TorrentZip is the
 # format No-Intro sets come in: the same ROM always gives the same zip, so
@@ -26,6 +28,13 @@
 # range requests), and only when the mirror's list says its version
 # changed. It's checked to be this system's list and to agree with the
 # No-Intro list in use.
+#
+# 1G1R (Filter's --one) uses retool's hand-made data when it can get it
+# (github.com/unexpectedpanda/retool-clonelists-metadata, BSD-3): this
+# system's clone list says which titles are one game (Tetris and Tengen's
+# Tetris aren't), with a priority among them, and internal-config.json
+# lists the editions to put last (Virtual Console, collections, budget...).
+# lib/retool.pl reads them. Without them the Parent/Clone list groups.
 ROMSET_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROMZIP="$ROMSET_DIR/romzip.pl"
 source "$ROMSET_DIR/progress.sh"
@@ -34,6 +43,10 @@ RS_PC_ZIP_URL="${CURATOR_PC_ZIP_URL:-https://github.com/dantob/auto-datfile-gene
 RS_PC_DAT="$RS_DATA/$RS_PREFIX-pc.dat"
 RS_PC_TSV="$RS_DATA/$RS_PREFIX-pc.tsv"        # game<TAB>title (the group's folder name)
 RS_PC_VERSION="$RS_DATA/$RS_PREFIX-pc.version"
+RS_RETOOL_URL="${CURATOR_RETOOL_URL:-https://raw.githubusercontent.com/unexpectedpanda/retool-clonelists-metadata/main}"
+RS_RETOOL_DIR="$RS_DATA/retool"
+RS_RETOOL_CL="$RS_RETOOL_DIR/$RS_PREFIX-clonelist.json"
+RS_RETOOL_CONF="$RS_RETOOL_DIR/internal-config.json"
 
 rs_crc() { cksum -a crc32b "${1:--}" 2>/dev/null | awk '{ printf "%08x\n", $1 }'; }
 rs_need_perl() {
@@ -386,6 +399,46 @@ rs_pc_index() {
 }
 
 romset_pc_ready() { [ -s "$RS_PC_TSV" ]; }
+
+# romset_retool_update [--auto] - gets retool's clone list for this system
+# and its internal-config.json when they changed (--auto: at most once a
+# day, quiet unless something changed or failed). The clone list is
+# checked against the sha256 retool publishes for it.
+romset_retool_update() {
+    local auto=0 tmp pick file sum have url
+    [ "${1:-}" = --auto ] && auto=1
+    if [ "$auto" -eq 1 ] && [ -s "$RS_RETOOL_CONF" ] && [ -n "$(find "$RS_RETOOL_DIR/checked" -mmin -1440 2>/dev/null)" ]; then return 0; fi
+    command -v perl > /dev/null && perl -MJSON::PP -e 1 2>/dev/null || { echo "retool's data needs perl with JSON::PP: 1G1R uses the Parent/Clone list." >&2; return 1; }
+    mkdir -p "$RS_RETOOL_DIR"; tmp="$(mktemp -d)"
+    if ! curl -fsSL -m 60 --retry 2 -o "$tmp/hash.json" "$RS_RETOOL_URL/clonelists/hash.json" \
+        || ! curl -fsSL -m 60 --retry 2 -o "$tmp/config.json" "$RS_RETOOL_URL/config/internal-config.json"; then
+        echo "Couldn't check for newer retool data ($RS_RETOOL_URL)$([ -s "$RS_RETOOL_CONF" ] && echo ": using the one here")." >&2
+        rm -rf "$tmp"; [ -s "$RS_RETOOL_CONF" ]; return
+    fi
+    perl -MJSON::PP -e 'local $/; my $c = decode_json(<STDIN>); exit !($c->{defaultRegionOrder} && $c->{modernEditions})' < "$tmp/config.json" \
+        || { echo "retool's internal-config.json isn't what it should be: not used." >&2; rm -rf "$tmp"; return 1; }
+    cmp -s "$tmp/config.json" "$RS_RETOOL_CONF" || { mv -f "$tmp/config.json" "$RS_RETOOL_CONF"; [ "$auto" -eq 1 ] || echo "retool's internal-config.json: updated." >&2; }
+    if pick="$(perl "$ROMSET_DIR/retool.pl" pick "$tmp/hash.json" "$RS_PC_NAME" "${RS_DAT_NAME:-}")"; then
+        IFS=$'\t' read -r file sum <<< "$pick"
+        have="$(cat "$RS_RETOOL_CL.sha256" 2>/dev/null)"
+        if [ "$have" = "$sum" ] && [ -s "$RS_RETOOL_CL" ]; then
+            [ "$auto" -eq 1 ] || echo "retool's $RS_NAME clone list: up to date."
+        else
+            url="$RS_RETOOL_URL/clonelists/$(printf '%s' "$file" | sed 's/%/%25/g; s/ /%20/g; s/#/%23/g; s/&/%26/g')"
+            if curl -fsSL -m 60 --retry 2 -o "$tmp/cl.json" "$url" && [ "$(sha256sum < "$tmp/cl.json" | cut -d' ' -f1)" = "$sum" ]; then
+                mv -f "$tmp/cl.json" "$RS_RETOOL_CL"; printf '%s\n' "$sum" > "$RS_RETOOL_CL.sha256"
+                echo "retool's $RS_NAME clone list: $file ($(grep -o '"group"' "$RS_RETOOL_CL" | wc -l) groups)." >&2
+            else
+                echo "Couldn't get retool's $RS_NAME clone list right ($file)$([ -s "$RS_RETOOL_CL" ] && echo ": using the one here")." >&2
+            fi
+        fi
+    else
+        rm -f "$RS_RETOOL_CL" "$RS_RETOOL_CL.sha256"   # (retool has none for this system)
+        [ "$auto" -eq 1 ] || echo "retool has no clone list for $RS_NAME: the Parent/Clone list groups."
+    fi
+    touch "$RS_RETOOL_DIR/checked"; rm -rf "$tmp"
+}
+romset_retool_ready() { [ -s "$RS_RETOOL_CL" ]; }
 romset_pc_version() { cat "$RS_PC_VERSION" 2>/dev/null; }
 
 # rs_titles <rows file> - "file<TAB>title" for each file holding one known ROM
@@ -505,11 +558,13 @@ rs_filter_names() {
 # rs_filter_plan <names> <tags> <latest> <list> [<one> <prefer>] - reads
 # rs_filter_names lines. <tags>: tab-separated tags to filter; <latest> 1:
 # also older revisions of a game you have a newer one of; <one> 1: one
-# version of each game (1G1R) - the versions of a game are No-Intro's
-# Parent/Clone group (else the names without tags), and the one kept is,
-# in order: the one with the tag earliest in <prefer> (tab-separated, e.g.
-# USA, World, Europe), the one with fewer pre-release tags (Beta, Proto,
-# Demo...), the newest revision, the shortest name. Prints path<TAB>why for
+# version of each game (1G1R) - the versions of a game are retool's clone
+# list group (lib/retool.pl), else No-Intro's Parent/Clone group, else the
+# names without tags; the one kept is, in order (retool's): a release
+# before a pre-release (Beta, Proto, Demo...), Pirate or bad dump; the tag
+# earliest in <prefer> (tab-separated, e.g. USA, World, Europe); the clone
+# list's priority; not a rerelease; licensed; not budget; fewer pre-release tags; the
+# newest revision; promoted, not demoted editions; the shortest name. Prints path<TAB>why for
 # each file to filter; with <list> 1 instead each tag in the names and how
 # many files have it (tag<TAB>count; "@rev<TAB>n" older revisions, "@one<TAB>n"
 # what 1G1R would move).
@@ -517,7 +572,12 @@ rs_filter_names() {
 # En, Fr), a number at the end dropped ("Proto 2", "Rev A": Proto, Rev),
 # "v1.1" as Version, dates as Dated; [...] groups keep their brackets ([b]).
 rs_filter_plan() {
-    awk -F'\t' -v want="$2" -v latest="$3" -v list="$4" -v one="${5:-0}" -v prefer="${6:-}" -v pctsv="$RS_PC_TSV" '
+    local rt=/dev/null
+    if [ "${5:-0}" = 1 ] || [ "$4" = 1 ]; then   # retool's groups and ranks for 1G1R
+        rt="$(mktemp)"
+        perl "$ROMSET_DIR/retool.pl" rank --clonelist "$RS_RETOOL_CL" --config "$RS_RETOOL_CONF" < "$1" > "$rt" 2>/dev/null || : > "$rt"
+    fi
+    awk -F'\t' -v want="$2" -v latest="$3" -v list="$4" -v one="${5:-0}" -v prefer="${6:-}" -v pctsv="$RS_PC_TSV" -v rtf="$rt" '
         function trim(s) { gsub(/^ +| +$/, "", s); return s }
         function kind(e) {
             if (e ~ /^Rev /) return "Rev"
@@ -543,11 +603,14 @@ rs_filter_plan() {
             n = split(prefer, w, "\t"); for (i = 1; i <= n; i++) if (w[i] != "" && !(w[i] in PREF)) PREF[w[i]] = i
             split("Beta Proto Demo Sample Alpha Promo Kiosk Pirate", w, " "); for (i in w) PRE[w[i]] = 1
             if ((one || list) && pctsv != "") while ((getline line < pctsv) > 0) { split(line, w, "\t"); TITLE[w[1]] = w[2] }
+            while ((getline line < rtf) > 0) { split(line, w, "\t"); RG[w[1]] = w[2]; RP[w[1]] = w[3] + 0; RF[w[1]] = w[4] }
         }
         {
             f = $1; nm = $2; order[++nf] = f; why[f] = ""; rv[f] = "000000."; rt[f] = "the first release"
             name[f] = nm; pr[f] = 999; pre[f] = 0
-            if (nm in TITLE) gk[f] = "pc\t" TITLE[nm]
+            prio[f] = (f in RP) ? RP[f] : 1; fl[f] = (f in RF) ? RF[f] : ""
+            if ((f in RG) && RG[f] != "-") gk[f] = "rt\t" RG[f]
+            else if (nm in TITLE) gk[f] = "pc\t" TITLE[nm]
             else { t = nm; gsub(/ *(\([^()]*\)|\[[^][]*\])/, "", t); gk[f] = "nm\t" t }
             s = nm
             while (match(s, /\([^()]*\)|\[[^][]*\]/)) {
@@ -565,13 +628,22 @@ rs_filter_plan() {
                     if (k in PRE) pre[f]++
                 }
             }
+            if (nm ~ /\[b[0-9]*\]/) pre[f]++   # a bad dump
             key = nm; gsub(/ \((Rev [0-9A-Z.]+|v[0-9][0-9.]*[a-z]?)\)/, "", key); keyof[f] = key
             if (why[f] == "" && (!(key in best) || rv[f] > best[key])) { best[key] = rv[f]; bestt[key] = rt[f] }
         }
-        function better(a, b) {   # a is a better version to keep than b
-            if (pr[a] != pr[b]) return pr[a] < pr[b]
+        function has(f, c) { return index(fl[f], c) > 0 }
+        function better(a, b) {   # a is a better version to keep than b (retool'"'"'s order)
+            if ((pre[a] > 0) != (pre[b] > 0)) return pre[b] > 0   # a release before a Beta, Proto, Pirate, bad dump
+            if (pr[a] != pr[b]) return pr[a] < pr[b]               # your regions and languages
+            if (prio[a] != prio[b]) return prio[a] < prio[b]       # the clone list'"'"'s choice
+            if (has(a, "m") != has(b, "m")) return has(b, "m")     # the original before a rerelease
+            if (has(a, "u") != has(b, "u")) return has(b, "u")     # licensed before unlicensed
+            if (has(a, "b") != has(b, "b")) return has(b, "b")     # not a budget edition
             if (pre[a] != pre[b]) return pre[a] < pre[b]
-            if (rv[a] != rv[b]) return rv[a] > rv[b]
+            if (rv[a] != rv[b]) return rv[a] > rv[b]               # the newest revision
+            if (has(a, "p") != has(b, "p")) return has(a, "p")
+            if (has(a, "d") != has(b, "d")) return has(b, "d")
             if (length(name[a]) != length(name[b])) return length(name[a]) < length(name[b])
             return name[a] < name[b]
         }
@@ -598,6 +670,7 @@ rs_filter_plan() {
             for (i = 1; i <= nf; i++) { f = order[i]; if (!list && why[f] != "") print f "\t" why[f] }
             if (list) { for (k in cnt) print k "\t" cnt[k]; print "@rev\t" older + 0; print "@one\t" ones + 0 }
         }' "$1"
+    [ "$rt" = /dev/null ] || rm -f "$rt"
 }
 
 # romset_filter [-n] [--tag <tag>]... [--latest] [--one [--prefer <tags>]] <games folder>
@@ -639,7 +712,7 @@ romset_filter() {
         rs_filter_names "$root" > "$names"
         if [ "$list" -eq 1 ]; then rs_filter_plan "$names" "" 0 1 0 "$prefer"; rm -f "$plan" "$names"; return 0; fi
         [ -n "$tags" ] || [ "$latest" -eq 1 ] || [ "$one" -eq 1 ] || { echo "Name what to filter: --tag <tag> (Pirate, Beta...), --latest, --one." >&2; rm -f "$plan" "$names"; return 1; }
-        [ "$one" -eq 0 ] || romset_pc_ready || echo "(No Parent/Clone list: versions of a game are told by their names without tags.)"
+        [ "$one" -eq 0 ] || romset_retool_ready || romset_pc_ready || echo "(No Parent/Clone list: versions of a game are told by their names without tags.)"
         rs_filter_plan "$names" "$tags" "$latest" 0 "$one" "$prefer" > "$plan"
     fi
     [ "$dry" -eq 1 ] && echo "Dry run: nothing will be moved."

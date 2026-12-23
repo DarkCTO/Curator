@@ -19,11 +19,17 @@
 #   --tag <tag>  a tag ("Proto" stands for "Proto 1", "Proto 2"...; "Rev"
 #                for any revision); give it again for more
 #   --latest     keep only the latest revision of each game
-#   --one        one game, one ROM (1G1R): keep one version of each game
-#                (No-Intro's Parent/Clone list links them; else the names
-#                without tags): the one with the tag earliest in --prefer
-#                (default "USA, World, Europe, En, Japan"), then fewer
-#                Beta/Proto/Demo tags, the newest revision, the shortest name
+#   --one        one game, one ROM (1G1R): keep one version of each game.
+#                What is one game: retool's clone list (Tengen's Tetris
+#                isn't Nintendo's), else No-Intro's Parent/Clone list, else
+#                the names without tags. The one kept, as retool chooses:
+#                a release before a Beta/Proto/Demo, Pirate or bad dump;
+#                then the tag earliest in --prefer (default "USA, World,
+#                Europe, En, Japan"); the clone list's priority; the
+#                original before a rerelease (Virtual Console, a
+#                collection); licensed before unlicensed; the newest
+#                revision; retool's promoted, then demoted editions; the
+#                shortest name
 #
 #   --system <s> the system (systems.tsv: gb, gba, megadrive...); without
 #                it, the one the folder is named after (ROMS/gba)

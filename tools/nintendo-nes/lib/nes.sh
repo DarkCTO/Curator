@@ -177,4 +177,5 @@ RS_INDEX="$NES_INDEX"
 nes_pc_auto() {
     [ "${NES_DAT_AUTO:-1}" = 1 ] || return 0
     romset_pc_update --auto || true
+    romset_retool_update --auto || true
 }

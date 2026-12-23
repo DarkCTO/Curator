@@ -105,17 +105,31 @@ there, the first release when a "(Rev 1)" is, "(v1.0)" when "(v1.10)" is.
 Your ticks are remembered (Pirate, Beta, Proto, Demo, Sample, Alpha and
 the latest revision are ticked the first time).
 
-"One game, one ROM (1G1R)" keeps one version of each game. No-Intro's
-Parent/Clone list links a game's versions ("Takahashi Meijin no
-Bouken-jima (Japan)" and "Adventure Island (USA)"; without the list, the
-names without tags). The one kept has the tag earliest in your preference
-order, asked next (default "USA, World, Europe, En, Japan", with the region
-and language tags your files have as a hint), then fewer pre-release tags
-(Beta, Proto, Demo...), then the newest revision, then the shortest name
-("Mega Man 2 (USA)" over "Mega Man 2 (USA) (Virtual Console)"). A game
-with none of your tags still keeps one version; copies of the kept version
-stay. Tags you tick go first, then 1G1R chooses among what's left. Your
-order is remembered.
+"One game, one ROM (1G1R)" keeps one version of each game, choosing it
+the way [retool](https://github.com/unexpectedpanda/retool) does.
+
+- **What is one game:** retool's hand-made clone lists
+  ([retool-clonelists-metadata](https://github.com/unexpectedpanda/retool-clonelists-metadata),
+  downloaded at most once a day, the clone list checked against its
+  published sha256). They join a game's differently named releases
+  ("Takahashi Meijin no Bouken-jima (Japan)" and "Adventure Island (USA)"),
+  pirate rebrands included, and keep apart what only looks alike (Tengen's
+  Tetris isn't Nintendo's). Other titles are grouped by their name up to
+  the first "(". Without retool's data, No-Intro's Parent/Clone list
+  groups, else the names without tags.
+- **Which one is kept**, in order: a release before a pre-release (Beta,
+  Proto, Demo...), a Pirate or a bad dump ("Aladdin (Europe)" over
+  "Aladdin (USA) (Proto)"); the tag earliest in your preference order,
+  asked next (default "USA, World, Europe, En, Japan", with the region and
+  language tags your files have as a hint); the clone list's priority; the
+  original before a rerelease ("Mega Man 2 (USA)" over "Mega Man 2 (USA)
+  (Virtual Console)"); licensed before unlicensed; not a budget edition;
+  the newest revision; retool's promoted editions before its demoted ones;
+  the shortest name.
+
+A game with none of your tags still keeps one version; copies of the kept
+version stay. Tags you tick go first, then 1G1R chooses among what's left.
+Your order is remembered.
 
 A filtered file keeps its path: `Adventure Island/X.zip` becomes
 `filtered/Adventure Island/X.zip` (a game folder left empty goes; Unfilter
