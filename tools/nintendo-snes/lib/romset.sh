@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # lib/romset.sh - compress/decompress and group/ungroup for cartridge ROM
 # sets verified against No-Intro. Kept identical in every tool that uses
-# it (nintendo-nes, nintendo-snes); the tool sets, before sourcing it:
+# it (nintendo-nes, nintendo-snes, cartridges); the tool sets, before
+# sourcing it:
 #   RS_NAME     the system, for messages ("NES")
 #   RS_SCAN     its scan script (<scan> --tsv <file-or-folder>...: file,
 #               ROM inside, size, CRC32, data CRC32, format, extra, status,

@@ -1,0 +1,41 @@
+# Cartridge and handheld systems this tool covers, tab-separated:
+#   SYSTEM  ES-DE's name (es_systems.xml <name>): also the games subfolder
+#   LABEL   shown in menus
+#   DAT     the No-Intro DAT's name (libretro-database metadat/no-intro/<DAT>.dat)
+#   PC      No-Intro's Parent/Clone DAT name (DAT-o-MATIC), "-" for none
+#   EXT     ROM file extensions, space-separated
+#   HEADER  none, lynx (64-byte "LYNX" header), a78 (128-byte "ATARI7800"
+#           header), copier512 (a 512-byte copier header when the size is
+#           8 KiB blocks + 512), n64 (byte order: .z64 big-endian, .v64
+#           byte-swapped, .n64 little-endian)
+# NES and SNES have their own tools (nintendo-nes, nintendo-snes).
+gb	Game Boy	Nintendo - Game Boy	Nintendo - Game Boy (Parent-Clone)	gb sgb	none
+gbc	Game Boy Color	Nintendo - Game Boy Color	Nintendo - Game Boy Color (Parent-Clone)	gbc cgb	none
+gba	Game Boy Advance	Nintendo - Game Boy Advance	Nintendo - Game Boy Advance (Parent-Clone)	gba agb	none
+n64	Nintendo 64	Nintendo - Nintendo 64	Nintendo - Nintendo 64 (BigEndian) (Parent-Clone)	z64 v64 n64	n64
+nds	Nintendo DS	Nintendo - Nintendo DS	Nintendo - Nintendo DS (Decrypted) (Parent-Clone)	nds	none
+virtualboy	Virtual Boy	Nintendo - Virtual Boy	Nintendo - Virtual Boy (Parent-Clone)	vb	none
+pokemini	Pokemon Mini	Nintendo - Pokemon Mini	Nintendo - Pokemon Mini (Parent-Clone)	min	none
+megadrive	Mega Drive	Sega - Mega Drive - Genesis	Sega - Mega Drive - Genesis (Parent-Clone)	md gen bin	none
+genesis	Genesis	Sega - Mega Drive - Genesis	Sega - Mega Drive - Genesis (Parent-Clone)	md gen bin	none
+mastersystem	Master System	Sega - Master System - Mark III	Sega - Master System - Mark III (Parent-Clone)	sms	none
+gamegear	Game Gear	Sega - Game Gear	Sega - Game Gear (Parent-Clone)	gg sms	none
+sg-1000	SG-1000	Sega - SG-1000	Sega - SG-1000 - SC-3000 (Parent-Clone)	sg sc sf	none
+sega32x	32X	Sega - 32X	Sega - 32X (Parent-Clone)	32x bin	none
+pcengine	PC Engine	NEC - PC Engine - TurboGrafx 16	NEC - PC Engine - TurboGrafx-16 (Parent-Clone)	pce	copier512
+tg16	TurboGrafx-16	NEC - PC Engine - TurboGrafx 16	NEC - PC Engine - TurboGrafx-16 (Parent-Clone)	pce	copier512
+supergrafx	SuperGrafx	NEC - PC Engine SuperGrafx	NEC - PC Engine SuperGrafx (Parent-Clone)	sgx pce	copier512
+atari2600	Atari 2600	Atari - 2600	Atari - Atari 2600 (Parent-Clone)	a26 bin	none
+atari5200	Atari 5200	Atari - 5200	Atari - Atari 5200 (Parent-Clone)	a52 bin	none
+atari7800	Atari 7800	Atari - 7800	Atari - Atari 7800 (A78) (Parent-Clone)	a78 bin	a78
+atarilynx	Atari Lynx	Atari - Lynx	Atari - Atari Lynx (LYX) (Parent-Clone)	lnx lyx bll	lynx
+ngp	Neo Geo Pocket	SNK - Neo Geo Pocket	-	ngp	none
+ngpc	Neo Geo Pocket Color	SNK - Neo Geo Pocket Color	-	ngc ngpc	none
+wonderswan	WonderSwan	Bandai - WonderSwan	Bandai - WonderSwan (Parent-Clone)	ws	none
+wonderswancolor	WonderSwan Color	Bandai - WonderSwan Color	Bandai - WonderSwan Color (Parent-Clone)	wsc	none
+colecovision	ColecoVision	Coleco - ColecoVision	Coleco - ColecoVision (Parent-Clone)	col rom bin	none
+intellivision	Intellivision	Mattel - Intellivision	Mattel - Intellivision (Parent-Clone)	int rom bin	none
+vectrex	Vectrex	GCE - Vectrex	GCE - Vectrex (Parent-Clone)	vec gam bin	none
+msx1	MSX	Microsoft - MSX	Microsoft - MSX (Parent-Clone)	rom mx1	none
+msx2	MSX2	Microsoft - MSX2	Microsoft - MSX2 (Parent-Clone)	rom mx2	none
+gamecom	Game.com	Tiger - Game.com	Tiger - Game.com (Parent-Clone)	tgc bin	none

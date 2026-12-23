@@ -215,26 +215,26 @@ check "a game's unfiltered copy is linked, not its filtered one" [ "$(readlink "
 check "esde_filtered: below the games folder only" esde_filtered "$NG/filtered/d.nes" "$NG" && not esde_filtered "$NG/a.nes" "$NG" && not esde_filtered "/x/filtered/g/a.nes" "/x/filtered/g"
 
 # a system no Curator tool handles: its folder is linked as is
-GB="$W/games-gba"; mkdir -p "$GB"; : > "$GB/Some Game (USA).gba"
-mkdir -p "$W/roms5/gba"
-"$T/esde-roms.sh" -n -H "$H" -r "$W/roms5" gba="$GB" > "$W/o" 2>&1
-check "no tool for the system: dry run says it would link" has "$W/o" "would: link gba -> " && [ -d "$W/roms5/gba" ] && [ ! -L "$W/roms5/gba" ]
-"$T/esde-roms.sh" -H "$H" -r "$W/roms5" gba="$GB" > "$W/o" 2>&1
-check "no tool for the system: its folder is linked (empty folder replaced)" [ $? -eq 0 ] && [ "$(readlink "$W/roms5/gba")" = "$GB" ]
-check "the link is recorded for uninstall" grep -qxF "romlink	$W/roms5/gba	$GB" "$(esde_manifest)"
-"$T/esde-roms.sh" -H "$H" -r "$W/roms5" gba="$GB" > "$W/o" 2>&1
+GB="$W/games-x68k"; mkdir -p "$GB"; : > "$GB/Some Game (Japan).dim"
+mkdir -p "$W/roms5/x68000"
+"$T/esde-roms.sh" -n -H "$H" -r "$W/roms5" x68000="$GB" > "$W/o" 2>&1
+check "no tool for the system: dry run says it would link" has "$W/o" "would: link x68000 -> " && [ -d "$W/roms5/x68000" ] && [ ! -L "$W/roms5/x68000" ]
+"$T/esde-roms.sh" -H "$H" -r "$W/roms5" x68000="$GB" > "$W/o" 2>&1
+check "no tool for the system: its folder is linked (empty folder replaced)" [ $? -eq 0 ] && [ "$(readlink "$W/roms5/x68000")" = "$GB" ]
+check "the link is recorded for uninstall" grep -qxF "romlink	$W/roms5/x68000	$GB" "$(esde_manifest)"
+"$T/esde-roms.sh" -H "$H" -r "$W/roms5" x68000="$GB" > "$W/o" 2>&1
 check "second run: the link is already there" has "$W/o" "already there"
-GB2="$W/games-gba2"; mkdir -p "$GB2"
-"$T/esde-roms.sh" -H "$H" -r "$W/roms5" gba="$GB2" > "$W/o" 2>&1
-check "another games folder: the link is moved" [ "$(readlink "$W/roms5/gba")" = "$GB2" ]
-mkdir -p "$W/roms6/gba"; : > "$W/roms6/gba/mine.gba"
-"$T/esde-roms.sh" -H "$H" -r "$W/roms6" gba="$GB" > "$W/o" 2>&1
-check "a folder with someone else's files: not replaced" [ $? -ne 0 ] && [ -f "$W/roms6/gba/mine.gba" ] && [ ! -L "$W/roms6/gba" ]
-mkdir -p "$W/roms7"; ln -s "$GB" "$W/roms7/gba"
-"$T/esde-roms.sh" -H "$H" -r "$W/roms7" gba="$GB2" > "$W/o" 2>&1
-check "a link Curator didn't make: left alone" [ $? -ne 0 ] && [ "$(readlink "$W/roms7/gba")" = "$GB" ]
-"$T/esde-roms.sh" -H "$H" -r "$W/roms5" -u gba > "$W/o" 2>&1
-check "-u removes the link, not the games" [ ! -e "$W/roms5/gba" ] && [ -f "$GB/Some Game (USA).gba" ]
+GB2="$W/games-x68k2"; mkdir -p "$GB2"
+"$T/esde-roms.sh" -H "$H" -r "$W/roms5" x68000="$GB2" > "$W/o" 2>&1
+check "another games folder: the link is moved" [ "$(readlink "$W/roms5/x68000")" = "$GB2" ]
+mkdir -p "$W/roms6/x68000"; : > "$W/roms6/x68000/mine.dim"
+"$T/esde-roms.sh" -H "$H" -r "$W/roms6" x68000="$GB" > "$W/o" 2>&1
+check "a folder with someone else's files: not replaced" [ $? -ne 0 ] && [ -f "$W/roms6/x68000/mine.dim" ] && [ ! -L "$W/roms6/x68000" ]
+mkdir -p "$W/roms7"; ln -s "$GB" "$W/roms7/x68000"
+"$T/esde-roms.sh" -H "$H" -r "$W/roms7" x68000="$GB2" > "$W/o" 2>&1
+check "a link Curator didn't make: left alone" [ $? -ne 0 ] && [ "$(readlink "$W/roms7/x68000")" = "$GB" ]
+"$T/esde-roms.sh" -H "$H" -r "$W/roms5" -u x68000 > "$W/o" 2>&1
+check "-u removes the link, not the games" [ ! -e "$W/roms5/x68000" ] && [ -f "$GB/Some Game (Japan).dim" ]
 
 echo "== esde-cache.sh"
 CR="$W/ccache"

@@ -195,11 +195,15 @@ games_set_dir() {
 
 # game_system <i> - the ES-DE system of game i: its tool's
 # "curator-esde-system", or for a tool covering many systems
-# ("curator-esde-generic: yes") the start of the game's id (<system>/...)
+# ("curator-esde-generic: yes", or several "curator-esde-system" lines)
+# the start of the game's id (<system>/...)
 game_system() {
-    local tui="$CURATOR_ROOT/tools/${G_TOOL[$1]}/tui.sh" s
-    s="$(sed -n 's/^# curator-esde-system: *//p' "$tui" | head -n1)"
-    if [ -z "$s" ] && grep -q '^# curator-esde-generic: *yes' "$tui"; then s="${G_ID[$1]%%/*}"; fi
+    local tui="$CURATOR_ROOT/tools/${G_TOOL[$1]}/tui.sh" s all pre="${G_ID[$1]%%/*}"
+    all="$(sed -n 's/^# curator-esde-system: *//p' "$tui")"
+    s="$(printf '%s\n' "$all" | head -n1)"
+    if [ "$(printf '%s\n' "$all" | grep -c .)" -gt 1 ] && [ "$pre" != "${G_ID[$1]}" ] \
+        && printf '%s\n' "$all" | grep -qxF -- "$pre"; then s="$pre"; fi
+    if [ -z "$s" ] && grep -q '^# curator-esde-generic: *yes' "$tui"; then s="$pre"; fi
     printf '%s' "$s"
 }
 

@@ -2,8 +2,8 @@
 # tests/romset_test.sh - compress/decompress and group/ungroup (lib/romset.sh,
 # lib/romzip.pl) on synthetic ROMs, a synthetic No-Intro list and a
 # synthetic Parent/Clone pack served from file:// - no game data. Kept
-# identical in nintendo-nes and nintendo-snes: it works out which tool it's
-# in. Everything happens in a temp folder; HOME and XDG_* point there too.
+# identical in nintendo-nes, nintendo-snes and cartridges: it works out
+# which tool it's in. Everything happens in a temp folder; HOME and XDG_* point there too.
 set -uo pipefail
 T="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
@@ -11,7 +11,10 @@ export HOME="$W/home" XDG_CONFIG_HOME="$W/cfg" XDG_CACHE_HOME="$W/cache" XDG_DAT
 mkdir -p "$HOME"
 unset CURATOR_ROOT CURATOR_GAMES_DIR
 if [ -f "$T/lib/nes.sh" ]; then P=nes; EXT=nes; export NES_DATA_DIR="$W/data" NES_DAT_AUTO=0 NES_DAT_URL=file:///nonexistent
+elif [ -f "$T/lib/cart.sh" ]; then P=cart; EXT=gb; export CART_DATA_DIR="$W/data" CART_DAT_AUTO=0 CART_DAT_BASE=file:///nonexistent CART_SYSTEM=gb
 else P=snes; EXT=sfc; export SNES_DATA_DIR="$W/data" SNES_DAT_AUTO=0 SNES_DAT_URL=file:///nonexistent; fi
+# where the scan keeps what it read
+if [ "$P" = cart ]; then SCANCACHE="$XDG_CACHE_HOME/curator/cartridges/gb.scan.cache"; else SCANCACHE="$XDG_CACHE_HOME/curator/nintendo-$P/scan.cache"; fi
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS + 1)); echo "  ok   $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL $1"; }
@@ -20,6 +23,7 @@ has() { grep -qF -- "$2" "$1"; }
 command -v python3 > /dev/null || { echo "SKIP: python3 is needed to build the test zips"; exit 0; }
 perl -MCompress::Raw::Zlib -e 1 2>/dev/null || { echo "SKIP: perl's Compress::Raw::Zlib is needed"; exit 0; }
 source "$T/lib/$P.sh"
+[ "$P" = cart ] && cart_use gb
 source "$T/lib/romset.sh"
 ZIPINFO() { perl "$T/lib/romzip.pl" info "$1"; }
 crc() { cksum -a crc32b "$1" | awk '{ printf "%08X", $1 }'; }
@@ -243,7 +247,7 @@ check "and the one made from 12 copies" [ -f "$X/Solo (USA).$EXT" ] && [ ! -e "$
 
 echo "== the scan's cache"
 "$T/$P-scan.sh" --tsv "$X" > "$W/sc1" 2>/dev/null
-check "kept in the cache folder" [ -s "$XDG_CACHE_HOME/curator/nintendo-$P/scan.cache" ]
+check "kept in the cache folder" [ -s "$SCANCACHE" ]
 "$T/$P-scan.sh" --tsv "$X" > "$W/sc2" 2>/dev/null
 check "a scan from the cache is the same" cmp -s "$W/sc1" "$W/sc2"
 CURATOR_SCAN_CACHE=0 CURATOR_JOBS=1 "$T/$P-scan.sh" --tsv "$X" > "$W/sc3" 2>/dev/null
@@ -252,7 +256,7 @@ cp "$S/Hero (USA).$EXT" "$X/home3.$EXT"
 "$T/$P-scan.sh" --tsv "$X" > "$W/sc4" 2>/dev/null
 check "a changed file is read again" grep -q "home3.$EXT"$'\t'".*verified"$'\t'"Hero (USA)" "$W/sc4"
 rm "$X/home4.$EXT"; "$T/$P-scan.sh" --tsv "$X" > "$W/sc5" 2>/dev/null
-check "a removed file is gone from the scan and the cache" not grep -q "home4.$EXT" "$W/sc5" && not grep -q "home4.$EXT" "$XDG_CACHE_HOME/curator/nintendo-$P/scan.cache"
+check "a removed file is gone from the scan and the cache" not grep -q "home4.$EXT" "$W/sc5" && not grep -q "home4.$EXT" "$SCANCACHE"
 
 echo "== filter / unfilter"
 F="$W/filt"; mkdir -p "$F/Grouped"
