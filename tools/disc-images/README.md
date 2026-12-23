@@ -14,10 +14,12 @@ for byte:
 | `.wbfs` (Wii, from a USB loader) | RVZ (of its scrubbed disc) | Dolphin |
 | `.ciso` (GameCube or Wii, from Nintendont or a USB loader) | RVZ (of its scrubbed disc) | Dolphin |
 | `.cso` (PSP; also a PSP `.ciso`) | CHD (DVD) | PPSSPP |
+| `.zso` (PS2 or PSP) | CHD (DVD; a PS2 disc no bigger than a CD: CD) | PCSX2, PPSSPP |
 
 And copies in the formats real consoles' loaders read, the originals
 kept: WBFS (Wii: USB Loader GX, WiiFlow), CISO (GameCube and Wii:
-Nintendont, USB loaders) and CSO (a PSP with custom firmware). See
+Nintendont, USB loaders), CSO (a PSP with custom firmware) and ZSO (a PS2
+with Open PS2 Loader, a PSP with ARK). See
 "Consoles" below.
 
 Run `./tui.sh` here (or `./curator` > Tools > Disc images). It works on
@@ -28,9 +30,9 @@ The formats are written by this tool's own code (`src/chdtool`,
 `src/rvztool`, `src/wuxtool`, `src/wbfstool`, `src/csotool`, in C), from
 the formats' specifications and the reference sources (MAME's CHD code,
 Dolphin's RVZ documentation and code, Cemu's WUD/WUX reader, libwbfs,
-Dolphin's WBFS and CISO readers, PPSSPP's CSO reader). It doesn't need
+Dolphin's WBFS and CISO readers, PPSSPP's CSO reader, PCSX2's CSO/ZSO reader). It doesn't need
 chdman, DolphinTool, wudcompress, wit, wbfs_file or maxcso. It needs a C compiler, `make`, and the development files of
-zlib, xz (liblzma), zstd, FLAC and OpenSSL. `disc.sh` builds the programs into `bin/` the first time (and again when the
+zlib, xz (liblzma), zstd, FLAC, LZ4 and OpenSSL. `disc.sh` builds the programs into `bin/` the first time (and again when the
 sources change).
 
 ## Safety
@@ -180,6 +182,22 @@ smaller, and an index of where each starts. It's lossless.
 - CSO carries no checksums either. `verify` decompresses every frame:
   damage in a compressed frame shows, damage in a stored one can't.
 
+### ZSO (PS2 and PSP)
+
+CSO's layout with "ZISO" first and LZ4 blocks instead of Deflate (as
+maxcso writes it and PCSX2 reads it). LZ4 decompresses several times faster,
+which is what a PS2 reading from USB or SMB with Open PS2 Loader needs; the
+file is a little bigger than a CSO. Lossless.
+
+- `disc.sh zso` (Consoles > ZSO) makes a `.zso` from each PS2 or PSP
+  `.iso` (or `.chd`), keeping the original; the `.zso` is checked against
+  it. A PS2 disc is told from a PS1 one by its `SYSTEM.CNF` (`BOOT2`). A
+  PS2 CD has to be one 2048-byte data track: a CD CHD of `.cue`/`.bin`
+  (MODE2) tracks is skipped.
+- `disc.sh compress` turns a `.zso` into a CHD (DVD, or CD for a PS2 disc
+  no bigger than a CD; `--cd`/`--dvd` decide); `decompress` into the
+  exact `.iso`. `verify` decompresses every frame, as for CSO.
+
 NKit images (`.nkit.iso`) are skipped: they are not the real disc. Restore
 them with NKit first.
 
@@ -188,18 +206,19 @@ them with NKit first.
 | Script | What it does |
 |---|---|
 | `disc.sh compress [-n] [--keep] [--cd\|--dvd] [-j <threads>] <file-or-folder>...` | Compresses every image given or found in the folders (subfolders too). A track a `.cue`/`.gdi` names isn't treated as an image of its own. `--cd`/`--dvd` decides every non-GameCube/Wii `.iso` (PS2 discs can be either: Redump's list says which). `-n` only says what it would do. |
-| `disc.sh decompress [-n] [--keep] <file-or-folder>...` | `.chd`/`.rvz`/`.wux`/`.cso` back to `.cue`+`.bin`, `.gdi`+tracks, `.iso` or `.wud`; a `.wbfs`/`.ciso` to its scrubbed `.iso`. |
+| `disc.sh decompress [-n] [--keep] <file-or-folder>...` | `.chd`/`.rvz`/`.wux`/`.cso`/`.zso` back to `.cue`+`.bin`, `.gdi`+tracks, `.iso` or `.wud`; a `.wbfs`/`.ciso` to its scrubbed `.iso`. |
 | `disc.sh wbfs [-n] [--split] <file-or-folder>...` | Wii `.iso`/`.rvz` to `.wbfs` next to it, for a USB loader; the original is kept. GameCube discs are skipped (WBFS is for Wii discs). |
 | `disc.sh ciso [-n] <file-or-folder>...` | GameCube/Wii `.iso`/`.gcm`/`.rvz` to `.ciso` next to it; the original is kept. |
 | `disc.sh cso [-n] [-j <threads>] <file-or-folder>...` | PSP `.iso`/`.chd` to `.cso` next to it; the original is kept. Other discs are skipped. |
-| `disc.sh verify <file-or-folder>...` | Reads each `.chd`/`.rvz`/`.wux`/`.wbfs`/`.ciso`/`.cso` all through and checks every checksum it carries (each hunk's CRC and the CHD's SHA-1s; RVZ's hashes and Zstandard checksums; a WUX, WBFS or CISO has none, so its structure: sizes, pieces, block table; a CSO's frames must decompress). |
-| `disc.sh info <file>` | What an image holds: for a CHD its kind, size, codecs, SHA-1s and tracks; for an RVZ or GameCube/Wii `.iso` the game ID, title, disc, revision and sizes; for a `.wbfs`/`.ciso` the game, its blocks and pieces; for a `.cso` its sizes, frames and the PSP volume ID; for a `.wud`/`.wux` the product code, sizes and stored sectors; for a `.cue`/`.gdi` its tracks' checksums. |
+| `disc.sh zso [-n] [-j <threads>] <file-or-folder>...` | PS2 and PSP `.iso`/`.chd` to `.zso` next to it; the original is kept. Other discs are skipped. |
+| `disc.sh verify <file-or-folder>...` | Reads each `.chd`/`.rvz`/`.wux`/`.wbfs`/`.ciso`/`.cso`/`.zso` all through and checks every checksum it carries (each hunk's CRC and the CHD's SHA-1s; RVZ's hashes and Zstandard checksums; a WUX, WBFS or CISO has none, so its structure: sizes, pieces, block table; a CSO's or ZSO's frames must decompress). |
+| `disc.sh info <file>` | What an image holds: for a CHD its kind, size, codecs, SHA-1s and tracks; for an RVZ or GameCube/Wii `.iso` the game ID, title, disc, revision and sizes; for a `.wbfs`/`.ciso` the game, its blocks and pieces; for a `.cso`/`.zso` its sizes, frames and the PSP or PS2 volume ID; for a `.wud`/`.wux` the product code, sizes and stored sectors; for a `.cue`/`.gdi` its tracks' checksums. |
 | `bin/chdtool` | `create-cd`, `create-dvd`, `extract`, `info`, `verify` and `hash` (each track's size, CRC32 and SHA-1, as a `.bin` of it would have them, for an image or a CHD alike). |
 | `bin/wuxtool` | `compress`, `decompress`, `info` (Wii U product code, sizes, stored sectors), `verify` and `hash` (the disc's size, CRC32, MD5 and SHA-1, for a `.wud` or a WUX alike). |
 | `bin/wbfstool` | `create` (`--split`), `create-ciso`, `extract`, `info`, `verify` and `hash` (the disc's size, CRC32, MD5 and SHA-1, for a `.wbfs`, `.ciso` or `.iso` alike). It shares rvztool's Wii code (`src/rvztool/wii.c`). |
-| `bin/csotool` | `compress` (`-j` threads, `-b` frame size), `decompress`, `info`, `verify` and `hash` (as wbfstool's, for a `.cso` or `.iso` alike). |
+| `bin/csotool` | `compress` (`-j` threads, `-b` frame size; a `.zso` output makes a ZSO), `decompress`, `info`, `verify` and `hash` (as wbfstool's, for a `.cso`, `.zso` or `.iso` alike). |
 | `bin/rvztool` | `compress`, `decompress`, `info`, `verify` and `hash` (the disc's size, CRC32, MD5 and SHA-1, for an `.iso` or an RVZ alike). |
-| `tui.sh` | The menu. **Compress** and **Decompress** take a folder or one image and preview what they'll do first; **Consoles** (WBFS in one file or FAT32 pieces, CISO, CSO); **Verify**, **Info**, and **Setup** (games folder, keep the originals, the Wii key, logs). Logs go to `tools/disc-images/logs/`. |
+| `tui.sh` | The menu. **Compress** and **Decompress** take a folder or one image and preview what they'll do first; **Consoles** (WBFS in one file or FAT32 pieces, CISO, CSO, ZSO); **Verify**, **Info**, and **Setup** (games folder, keep the originals, the Wii key, logs). Logs go to `tools/disc-images/logs/`. |
 
 ## Tests
 
@@ -209,6 +228,7 @@ bash tests/rvz_test.sh   # rvztool: GameCube and Wii round trips, chunk sizes, t
 bash tests/wux_test.sh   # wuxtool and disc.sh: Wii U round trips, checked by a reader written from Cemu's
 bash tests/wbfs_test.sh  # wbfstool and disc.sh: WBFS and CISO, which blocks are kept, pieces, Dolphin's reading, scrubbed RVZ (about a minute)
 bash tests/cso_test.sh   # csotool and disc.sh: CSO round trips, frame sizes, threads, damage, checked by a reader written from PPSSPP's
+bash tests/zso_test.sh   # csotool and disc.sh: ZSO round trips, PS2/PS1/PSP discs, CD/DVD CHDs, checked by a reader (and LZ4 decoder) written from PCSX2's
 ```
 
 They make their own discs: `tests/mkcd.py` writes CD, GD-ROM and DVD
@@ -223,8 +243,8 @@ key. No game data, and no real keys.
   and CHDs that need a parent CHD.
 - Multi-session CDs (CD-Extra, some PC discs): the `.cue` of one is
   refused.
-- WIA and NKit images, and ZSO and CSO version 2 (rare; PPSSPP doesn't
-  read them either). A WIA can be turned into an `.iso` with Dolphin
+- WIA and NKit images, and CSO version 2 (rare; PPSSPP doesn't read it
+  either). A WIA can be turned into an `.iso` with Dolphin
   first.
 - Restoring a scrubbed disc (from a WBFS or CISO) to the original: the left-out
   padding would have to be made again, as NKit does.

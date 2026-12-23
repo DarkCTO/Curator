@@ -2,14 +2,15 @@
 # disc.sh - compresses disc games: CD and DVD images to CHD, GameCube and
 # Wii images to RVZ (what Dolphin plays), Wii U images to WUX (what Cemu
 # plays). And back, byte for byte. Also the formats of games on real
-# consoles: WBFS and CISO (Wii/GameCube USB loaders, Nintendont) and CSO
-# (PSP), to and from.
+# consoles: WBFS and CISO (Wii/GameCube USB loaders, Nintendont), CSO
+# (PSP) and ZSO (PS2 with Open PS2 Loader, PSP), to and from.
 #
 # Usage: disc.sh compress [-n] [--keep] [--cd|--dvd] [-j <threads>] <file-or-folder>...
 #        disc.sh decompress [-n] [--keep] <file-or-folder>...
 #        disc.sh wbfs [-n] [--split] <file-or-folder>...
 #        disc.sh ciso [-n] <file-or-folder>...
 #        disc.sh cso [-n] [-j <threads>] <file-or-folder>...
+#        disc.sh zso [-n] [-j <threads>] <file-or-folder>...
 #        disc.sh info <file>
 #        disc.sh verify <file-or-folder>...
 #
@@ -24,6 +25,7 @@
 #                 .wbfs (+ .wbf1... pieces), Wii                       RVZ
 #                 .ciso, GameCube or Wii                               RVZ
 #                 .cso (or a .ciso that is one), PSP                   CHD (DVD)
+#                 .zso, PS2 or PSP                       CHD (DVD, or CD as .iso)
 #               --cd / --dvd: make every .iso a CD / DVD CHD (PS2 discs
 #               are either; Redump's list says which).
 #               The new file is read back and its tracks' checksums
@@ -35,12 +37,12 @@
 #               A WBFS or GameCube/Wii CISO holds only the blocks the game
 #               uses, so its RVZ (and the .iso decompress makes of it) is
 #               that "scrubbed" disc, not the original; it plays the same.
-#               A CSO is lossless: its CHD is the exact disc.
+#               A CSO or ZSO is lossless: its CHD is the exact disc.
 #   decompress  every .chd/.rvz/.wux back to what it was: a CD CHD to .cue +
 #               one .bin per track (Redump's names), a GD-ROM one to .gdi,
 #               a DVD one, a CD one of one 2048-byte data track (made from
 #               an .iso) and an RVZ to .iso, a WUX to .wud, a WBFS or CISO
-#               to (a scrubbed) .iso, a CSO to .iso. Checked the same way before the
+#               to (a scrubbed) .iso, a CSO or ZSO to .iso. Checked the same way before the
 #               compressed file is deleted (--keep: never).
 #   wbfs        Wii .iso/.rvz images to .wbfs, for a USB loader on a Wii
 #               (USB Loader GX, WiiFlow...): only the blocks the game uses
@@ -52,10 +54,14 @@
 #               Originals kept. A Wii disc needs the Wii common key.
 #   cso         PSP .iso/.chd images to .cso (a PSP with custom firmware):
 #               lossless, Deflate-compressed. Originals kept.
-#   info        what a .chd/.rvz/.wux/.wbfs/.ciso/.cso/.iso/.wud holds
-#   verify      reads a .chd/.rvz/.wux/.wbfs/.ciso/.cso all through and
-#               checks its checksums (a WBFS or CISO has none: its
-#               structure; a CSO: every frame decompresses)
+#   zso         PS2 and PSP .iso/.chd images to .zso (Open PS2 Loader on a
+#               PS2, ARK firmware on a PSP; PCSX2 plays them too): lossless,
+#               LZ4-compressed: bigger than a CSO, quicker to read. A CD
+#               image must be one 2048-byte data track. Originals kept.
+#   info        what a .chd/.rvz/.wux/.wbfs/.ciso/.cso/.zso/.iso/.wud holds
+#   verify      reads a .chd/.rvz/.wux/.wbfs/.ciso/.cso/.zso all through
+#               and checks its checksums (a WBFS or CISO has none: its
+#               structure; a CSO or ZSO: every frame decompresses)
 #   -n          say what would be done, do nothing
 #   -j          threads (default: all)
 #
@@ -144,10 +150,15 @@ wbfs_pieces() {
 ciso_kind() {
     case "$(od -An -tx1 -j4 -N4 "$1" 2>/dev/null | tr -d ' \n')" in 18000000|00000000) echo psp ;; *) echo nintendo ;; esac
 }
-# cso_chd <src.cso> <out.chd> - through a temporary .iso next to it
+# cso_chd <src.cso|.zso> <out.chd> - through a temporary .iso next to it; a
+# DVD CHD, or a CD one for a disc no bigger than a CD that isn't a PSP's
+# (--cd/--dvd decide)
 cso_chd() {
-    local tmp="$2.tmp.iso" rc=0
-    "$CSOTOOL" decompress "$1" "$tmp" && "$CHDTOOL" create-dvd "${JOBS[@]}" "$tmp" "$2" || rc=1
+    local tmp="$2.tmp.iso" rc=0 k
+    if "$CSOTOOL" decompress "$1" "$tmp"; then
+        k="$(iso_kind "$tmp")"; [ "$k" = cd ] || k=dvd
+        "$CHDTOOL" "create-$k" "${JOBS[@]}" "$tmp" "$2" || rc=1
+    else rc=1; fi
     rm -f "$tmp" "$tmp.part"
     return $rc
 }
@@ -183,7 +194,7 @@ compress_one() {
         *.wud) kind=wux ;;
         *.wbfs) kind=wbfs; mapfile -t parts < <(wbfs_pieces "$src") ;;
         *.ciso) if [ "$(ciso_kind "$src")" = psp ]; then kind=cso; else kind=ciso; fi ;;
-        *.cso) kind=cso ;;
+        *.cso|*.zso) kind=cso ;;
         *) return ;;
     esac
     case "${src,,}" in *.nkit.*) echo "$src: an NKit image (not the real disc; restore it with NKit first), skipped"; SKIPPED=$((SKIPPED + 1)); return ;; esac
@@ -194,7 +205,7 @@ compress_one() {
     done
     if [ -e "$out" ]; then echo "$(basename "$out") is there already, skipped"; SKIPPED=$((SKIPPED + 1)); return; fi
     local what
-    case "$kind" in cd) what="CHD (CD)" ;; gd) what="CHD (GD-ROM)" ;; dvd) what="CHD (DVD)" ;; rvz) what="RVZ" ;; wux) what="WUX" ;; wbfs) what="RVZ (of the WBFS's scrubbed disc)" ;; ciso) what="RVZ (of the CISO's scrubbed disc)" ;; cso) what="CHD (DVD)" ;; esac
+    case "$kind" in cd) what="CHD (CD)" ;; gd) what="CHD (GD-ROM)" ;; dvd) what="CHD (DVD)" ;; rvz) what="RVZ" ;; wux) what="WUX" ;; wbfs) what="RVZ (of the WBFS's scrubbed disc)" ;; ciso) what="RVZ (of the CISO's scrubbed disc)" ;; cso) what="CHD"; [[ "${src,,}" == *.zso ]] || what="CHD (DVD)" ;; esac
     echo "$src"
     echo "  -> $(basename "$out"): $what, from $((${#parts[@]})) file(s), $(human "$sizes")"
     [ "$DRY" -eq 1 ] && return
@@ -225,7 +236,7 @@ compress_one() {
 
 cmd_compress() {
     local f; local -a list=() srcs=()
-    mapfile -t list < <(find_images '\.(cue|gdi|iso|gcm|wud|wbfs|ciso|cso)$' "$@")
+    mapfile -t list < <(find_images '\.(cue|gdi|iso|gcm|wud|wbfs|ciso|cso|zso)$' "$@")
     # an image a .cue or .gdi names isn't compressed on its own
     declare -A owned=()
     for f in "${list[@]}"; do
@@ -235,10 +246,10 @@ cmd_compress() {
         esac
     done
     for f in "${list[@]}"; do [ -n "${owned[$(readlink -f "$f")]:-}" ] || srcs+=("$f"); done
-    [ "${#srcs[@]}" -gt 0 ] || { echo "No disc images (.cue, .gdi, .iso, .gcm, .wud, .wbfs, .ciso, .cso) there."; return 0; }
+    [ "${#srcs[@]}" -gt 0 ] || { echo "No disc images (.cue, .gdi, .iso, .gcm, .wud, .wbfs, .ciso, .cso, .zso) there."; return 0; }
     for f in "${srcs[@]}"; do
         if [[ "${f,,}" == *.wud ]]; then build wuxtool
-        elif [[ "${f,,}" =~ \.(wbfs|ciso|cso)$ ]]; then build wbfstool; build rvztool; build csotool; build chdtool
+        elif [[ "${f,,}" =~ \.(wbfs|ciso|cso|zso)$ ]]; then build wbfstool; build rvztool; build csotool; build chdtool
         elif [[ "${f,,}" =~ \.(iso|gcm)$ ]] && [ "$(iso_kind "$f")" = rvz ]; then build rvztool; else build chdtool; fi
         compress_one "$f"
     done
@@ -270,9 +281,9 @@ decompress_one() {
         *.wbfs)
             tool="$WBFSTOOL"; out="${src%.*}.iso"
             cmd=("$WBFSTOOL" extract "$src" "$out") ;;
-        *.ciso|*.cso)
+        *.ciso|*.cso|*.zso)
             tool="$WBFSTOOL"; out="${src%.*}.iso"
-            [[ "${src,,}" == *.cso ]] || [ "$(ciso_kind "$src")" = psp ] && tool="$CSOTOOL"
+            [[ "${src,,}" =~ \.[cz]so$ ]] || [ "$(ciso_kind "$src")" = psp ] && tool="$CSOTOOL"
             cmd=("$tool" "$([ "$tool" = "$CSOTOOL" ] && echo decompress || echo extract)" "$src" "$out") ;;
         *) return ;;
     esac
@@ -300,10 +311,10 @@ decompress_one() {
 
 cmd_decompress() {
     local f; local -a list=()
-    mapfile -t list < <(find_images '\.(chd|rvz|wux|wbfs|ciso|cso)$' "$@")
-    [ "${#list[@]}" -gt 0 ] || { echo "No .chd, .rvz, .wux, .wbfs, .ciso or .cso files there."; return 0; }
+    mapfile -t list < <(find_images '\.(chd|rvz|wux|wbfs|ciso|cso|zso)$' "$@")
+    [ "${#list[@]}" -gt 0 ] || { echo "No .chd, .rvz, .wux, .wbfs, .ciso, .cso or .zso files there."; return 0; }
     for f in "${list[@]}"; do
-        case "${f,,}" in *.rvz) build rvztool ;; *.wux) build wuxtool ;; *.wbfs) build wbfstool ;; *.ciso|*.cso) build wbfstool; build csotool ;; *) build chdtool ;; esac
+        case "${f,,}" in *.rvz) build rvztool ;; *.wux) build wuxtool ;; *.wbfs) build wbfstool ;; *.ciso|*.cso|*.zso) build wbfstool; build csotool ;; *) build chdtool ;; esac
         decompress_one "$f"
     done
 }
@@ -367,14 +378,32 @@ cmd_ciso() {
 
 # is_psp <iso> - a PSP disc (UMD): "PSP GAME" in its volume descriptor
 is_psp() { [ "$(dd if="$1" bs=1 skip=$((0x8008)) count=8 2>/dev/null)" = "PSP GAME" ]; }
+# le32_at <file> <offset> - a little-endian u32, in decimal
+le32_at() { od -An -tu4 --endian=little -j "$2" -N4 "$1" 2>/dev/null | tr -d ' '; }
+# is_ps2 <iso> - a PS2 disc: "PLAYSTATION" in its volume descriptor and a
+# SYSTEM.CNF in the root folder that boots with BOOT2 (a PS1 one says BOOT)
+is_ps2() {
+    local f="$1" lba len cnf
+    [ "$(dd if="$f" bs=1 skip=$((0x8008)) count=11 2>/dev/null)" = PLAYSTATION ] || return 1
+    lba="$(le32_at "$f" $((0x8000 + 156 + 2)))"; len="$(le32_at "$f" $((0x8000 + 156 + 10)))"
+    [ -n "$lba" ] && [ -n "$len" ] && [ "$len" -le 1048576 ] || return 1
+    # the root folder's record for SYSTEM.CNF;1: its extent is 31 bytes before the name
+    local off; off="$(dd if="$f" bs=2048 skip="$lba" count=$(((len + 2047) / 2048)) 2>/dev/null | grep -aob 'SYSTEM.CNF;1' | head -1 | cut -d: -f1)"
+    [ -n "$off" ] || return 1
+    cnf="$(le32_at "$f" $((lba * 2048 + off - 31)))"
+    [ -n "$cnf" ] && dd if="$f" bs=2048 skip="$cnf" count=1 2>/dev/null | grep -aq 'BOOT2'
+}
 
+# cso_one <file> cso|zso - a PSP (CSO) or PS2/PSP (ZSO) disc to .cso/.zso
 cso_one() {
-    local src="$1" out="${1%.*}.cso" tmp="" in="$1" rc=0
+    local src="$1" fmt="$2" out="${1%.*}.$2" tmp="" in="$1" rc=0 k
+    local what="PSP"; [ "$fmt" = zso ] && what="PS2 or PSP"
     if [[ "${src,,}" == *.chd ]]; then
-        [ "$("$CHDTOOL" info "$src" 2>/dev/null | awk -F'\t' '$1 == "kind" { print $2 }')" = dvd ] ||
-            { echo "$src: not a DVD/UMD CHD, skipped"; SKIPPED=$((SKIPPED + 1)); return; }
-    elif ! is_psp "$src"; then
-        echo "$src: not a PSP disc, skipped"; SKIPPED=$((SKIPPED + 1)); return
+        k="$("$CHDTOOL" info "$src" 2>/dev/null | awk -F'\t' '$1 == "kind" { print $2 }')"
+        [ "$k" = dvd ] || { [ "$fmt" = zso ] && [ "$k" = cd ]; } ||
+            { echo "$src: not a $([ "$fmt" = zso ] && echo "DVD/CD" || echo "DVD/UMD") CHD, skipped"; SKIPPED=$((SKIPPED + 1)); return; }
+    elif ! is_psp "$src" && ! { [ "$fmt" = zso ] && is_ps2 "$src"; }; then
+        echo "$src: not a $what disc, skipped"; SKIPPED=$((SKIPPED + 1)); return
     fi
     if [ -e "$out" ]; then echo "$(basename "$out") is there already, skipped"; SKIPPED=$((SKIPPED + 1)); return; fi
     echo "$src"
@@ -382,8 +411,12 @@ cso_one() {
     [ "$DRY" -eq 1 ] && return
     if [[ "${src,,}" == *.chd ]]; then
         tmp="$out.tmp.iso"; in="$tmp"
-        "$CHDTOOL" extract "$src" "$tmp" || { rm -f "$tmp" "$tmp.part"; fail "couldn't extract it"; return; }
-        is_psp "$tmp" || { rm -f "$tmp"; echo "  not a PSP disc, skipped"; SKIPPED=$((SKIPPED + 1)); return; }
+        if ! "$CHDTOOL" extract "$src" "$tmp" 2> /dev/null; then
+            rm -f "$tmp" "$tmp.part"
+            if [ "$k" = cd ]; then echo "  not one 2048-byte data track (a PS2 CD as .cue/.bin can't be a .zso), skipped"; SKIPPED=$((SKIPPED + 1)); else fail "couldn't extract it"; fi
+            return
+        fi
+        is_psp "$tmp" || { [ "$fmt" = zso ] && is_ps2 "$tmp"; } || { rm -f "$tmp"; echo "  not a $what disc, skipped"; SKIPPED=$((SKIPPED + 1)); return; }
     fi
     "$CSOTOOL" compress "${JOBS[@]}" "$in" "$out" || rc=1
     [ -n "$tmp" ] && rm -f "$tmp"
@@ -399,7 +432,14 @@ cmd_cso() {
     mapfile -t list < <(find_images '\.(iso|chd)$' "$@")
     [ "${#list[@]}" -gt 0 ] || { echo "No .iso or .chd files there."; return 0; }
     build csotool; build chdtool
-    for f in "${list[@]}"; do cso_one "$f"; done
+    for f in "${list[@]}"; do cso_one "$f" cso; done
+}
+cmd_zso() {
+    local f; local -a list=()
+    mapfile -t list < <(find_images '\.(iso|chd)$' "$@")
+    [ "${#list[@]}" -gt 0 ] || { echo "No .iso or .chd files there."; return 0; }
+    build csotool; build chdtool
+    for f in "${list[@]}"; do cso_one "$f" zso; done
 }
 
 cmd_wbfs() {
@@ -445,7 +485,7 @@ case "$CMD" in
         "cmd_$CMD" "$@"
         if [ "$CMD" = compress ]; then summary compressed; else summary decompressed; fi
         [ "$FAILED" -eq 0 ] ;;
-    wbfs|ciso|cso)
+    wbfs|ciso|cso|zso)
         [ $# -gt 0 ] || die "Which files or folders?"
         "cmd_$CMD" "$@"
         summary made
@@ -456,7 +496,7 @@ case "$CMD" in
             *.rvz|*.gcm) build rvztool; exec "$RVZTOOL" info "$1" ;;
             *.wux|*.wud) build wuxtool; exec "$WUXTOOL" info "$1" ;;
             *.wbfs) build wbfstool; exec "$WBFSTOOL" info "$1" ;;
-            *.cso) build csotool; exec "$CSOTOOL" info "$1" ;;
+            *.cso|*.zso) build csotool; exec "$CSOTOOL" info "$1" ;;
             *.ciso) if [ "$(ciso_kind "$1")" = psp ]; then build csotool; exec "$CSOTOOL" info "$1"; fi
                     build wbfstool; exec "$WBFSTOOL" info "$1" ;;
             *.iso) if [ "$(iso_kind "$1")" = rvz ]; then build rvztool; exec "$RVZTOOL" info "$1"; fi
@@ -466,12 +506,12 @@ case "$CMD" in
         esac ;;
     verify)
         [ $# -gt 0 ] || die "Which files or folders?"
-        mapfile -t list < <(find_images '\.(chd|rvz|wux|wbfs|ciso|cso)$' "$@")
+        mapfile -t list < <(find_images '\.(chd|rvz|wux|wbfs|ciso|cso|zso)$' "$@")
         for f in "${list[@]}"; do
             case "${f,,}" in
                 *.rvz) build rvztool; t="$RVZTOOL" ;;
                 *.wbfs) build wbfstool; t="$WBFSTOOL" ;;
-                *.cso) build csotool; t="$CSOTOOL" ;;
+                *.cso|*.zso) build csotool; t="$CSOTOOL" ;;
                 *.ciso) if [ "$(ciso_kind "$f")" = psp ]; then build csotool; t="$CSOTOOL"; else build wbfstool; t="$WBFSTOOL"; fi ;;
                 *.wux) build wuxtool; t="$WUXTOOL" ;;
                 *) build chdtool; t="$CHDTOOL" ;;
@@ -481,5 +521,5 @@ case "$CMD" in
         echo; echo "$DONE ok, $FAILED broken"
         [ "$FAILED" -eq 0 ] ;;
     -h|--help|help) usage ;;
-    *) die "Unknown command: $CMD (compress, decompress, wbfs, ciso, cso, info, verify)" ;;
+    *) die "Unknown command: $CMD (compress, decompress, wbfs, ciso, cso, zso, info, verify)" ;;
 esac

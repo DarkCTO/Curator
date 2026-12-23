@@ -1,11 +1,12 @@
-/* csotool - PSP disc images: .iso <-> .cso (the "CISO" PSPs with custom
- * firmware and PPSSPP read).
+/* csotool - PSP and PS2 disc images: .iso <-> .cso / .zso (the "CISO"
+ * PSPs with custom firmware and PPSSPP read, and the "ZISO" Open PS2
+ * Loader, PSP ARK firmware and PCSX2 read).
  *
- *   csotool compress [-j <threads>] [-b <frame size>] <in.iso> <out.cso>
- *   csotool decompress <in.cso> <out.iso>
- *   csotool info <in.cso>
- *   csotool verify <in.cso>
- *   csotool hash <in.cso|in.iso>
+ *   csotool compress [-j <threads>] [-b <frame size>] <in.iso> <out.cso|out.zso>
+ *   csotool decompress <in.cso|in.zso> <out.iso>
+ *   csotool info <in.cso|in.zso>
+ *   csotool verify <in.cso|in.zso>
+ *   csotool hash <in.cso|in.zso|in.iso>
  *
  * CSO version 1 (as PPSSPP's CISOFileBlockDevice reads it), little-endian:
  *   0   "CISO"
@@ -17,6 +18,9 @@
  *       >> alignment; the top bit set when it's stored as is
  *   then the frames: raw Deflate (zlib level 9), or stored when that
  *   isn't smaller; each starts on a 1 << alignment boundary.
+ * ZSO is the same with "ZISO" first and LZ4 blocks (LZ4 HC, level 12)
+ * where CSO has Deflate (as PCSX2's CsoFileReader and maxcso have it).
+ * The output's extension picks which: .zso makes a ZSO.
  * Lossless: decompress gives back the exact .iso. hash gives the image's
  * size, CRC32, MD5 and SHA-1 (for a .cso or .iso alike). Output goes to
  * <out>.part, renamed when complete. */
@@ -28,10 +32,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <openssl/evp.h>
 #include <zlib.h>
+#include <lz4.h>
+#include <lz4hc.h>
 
 typedef uint8_t u8; typedef uint32_t u32; typedef uint64_t u64;
 
@@ -82,6 +89,7 @@ typedef struct {
     int fd; const char *path;
     u64 size, filesize;
     u32 frame, nframes, align;
+    int lz4;   /* a ZSO */
     u32 *index;
     u8 *in, *out;
 } cso_t;
@@ -90,7 +98,7 @@ static int is_cso(const u8 *h)
 {
     /* (a GameCube/Wii CISO has "CISO" too, then a block size of 32 KiB or more) */
     u32 hs = le32(h + 4), fs = le32(h + 16);
-    return !memcmp(h, "CISO", 4) && (hs == 0 || hs == 0x18) && !(fs & (fs - 1)) && fs >= 0x800 && le32(h + 16) <= (16u << 20) && h[20] <= 1;
+    return (!memcmp(h, "CISO", 4) || !memcmp(h, "ZISO", 4)) && (hs == 0 || hs == 0x18) && !(fs & (fs - 1)) && fs >= 0x800 && le32(h + 16) <= (16u << 20) && h[20] <= 1;
 }
 
 static void cso_open(cso_t *c, const char *path)
@@ -104,9 +112,10 @@ static void cso_open(cso_t *c, const char *path)
     if (c->filesize < 24) die("%s isn't a CSO file", path);
     rd(c->fd, h, 24, 0, path);
     if (!is_cso(h)) {
-        if (!memcmp(h, "CISO", 4) && h[20] > 1) die("%s: CSO version %d isn't handled (only 1, what PPSSPP reads)", path, h[20]);
-        die("%s isn't a PSP CSO file%s", path, !memcmp(h, "CISO", 4) ? " (a GameCube/Wii CISO? wbfstool handles those)" : "");
+        if ((!memcmp(h, "CISO", 4) || !memcmp(h, "ZISO", 4)) && h[20] > 1) die("%s: %cSO version %d isn't handled (only 1, what PPSSPP and PCSX2 read)", path, h[0], h[20]);
+        die("%s isn't a CSO or ZSO file%s", path, !memcmp(h, "CISO", 4) ? " (a GameCube/Wii CISO? wbfstool handles those)" : "");
     }
+    c->lz4 = h[0] == 'Z';
     c->size = le64(h + 8); c->frame = le32(h + 16); c->align = h[21];
     if (c->frame & (c->frame - 1)) die("%s: frame size %u isn't a power of two", path, c->frame);
     if (c->align > 20) die("%s: a broken header (alignment %u)", path, c->align);
@@ -135,6 +144,11 @@ static int cso_frame(cso_t *c, u32 i, u8 *out)
     size_t len = (size_t)(b - a);
     if (len > (size_t)c->frame + (1u << c->align) + 64) return -1;
     rd(c->fd, c->in, len, a, c->path);
+    if (c->lz4) {
+        /* partial: the frame may be followed by alignment padding */
+        int r = LZ4_decompress_safe_partial((const char *)c->in, (char *)out, (int)len, (int)c->frame, (int)c->frame);
+        return r == (int)c->frame ? 0 : -1;
+    }
     z_stream z; memset(&z, 0, sizeof z);
     if (inflateInit2(&z, -15) != Z_OK) die("zlib");
     z.next_in = c->in; z.avail_in = (uInt)len; z.next_out = out; z.avail_out = c->frame;
@@ -148,7 +162,7 @@ static int cso_frame(cso_t *c, u32 i, u8 *out)
 
 typedef struct {
     pthread_mutex_t lock;
-    u32 next, count, frame;
+    u32 next, count, frame; int lz4;
     const u8 *in; u8 *out; u32 *outlen;
 } pool_t;
 
@@ -160,6 +174,13 @@ static void *worker(void *arg)
         u32 i = p->next++;
         pthread_mutex_unlock(&p->lock);
         if (i >= p->count) return NULL;
+        if (p->lz4) {
+            /* (room for frame - 1 bytes: anything bigger is stored) */
+            int r = LZ4_compress_HC((const char *)p->in + (size_t)i * p->frame, (char *)p->out + (size_t)i * p->frame,
+                                    (int)p->frame, (int)p->frame - 1, LZ4HC_CLEVEL_MAX);
+            p->outlen[i] = r > 0 ? (u32)r : 0;
+            continue;
+        }
         z_stream z; memset(&z, 0, sizeof z);
         if (deflateInit2(&z, 9, Z_DEFLATED, -15, 9, Z_DEFAULT_STRATEGY) != Z_OK) die("zlib");
         z.next_in = (u8 *)p->in + (size_t)i * p->frame; z.avail_in = p->frame;
@@ -170,14 +191,17 @@ static void *worker(void *arg)
     }
 }
 
+static int ends_with(const char *s, const char *e) { size_t a = strlen(s), b = strlen(e); return a >= b && !strcasecmp(s + a - b, e); }
+
 static int cmd_compress(const char *in, const char *out, int threads, u32 frame)
 {
+    int lz4 = ends_with(out, ".zso");
     int fd = open(in, O_RDONLY);
     if (fd < 0) die("can't open %s: %s", in, strerror(errno));
     struct stat st; fstat(fd, &st);
     u64 size = (u64)st.st_size;
     if (!size) die("%s is empty", in);
-    { u8 h[24]; if (size >= 24 && pread(fd, h, 24, 0) == 24 && !memcmp(h, "CISO", 4)) die("%s is a CSO already", in); }
+    { u8 h[24]; if (size >= 24 && pread(fd, h, 24, 0) == 24 && is_cso(h)) die("%s is a %cSO already", in, h[0]); }
     u64 n64 = (size + frame - 1) / frame;
     if (n64 >= 0x7fffffff) die("%s is too big", in);
     u32 n = (u32)n64;
@@ -193,7 +217,7 @@ static int cmd_compress(const char *in, const char *out, int threads, u32 frame)
     u32 batch = 8192;
     pool_t p; memset(&p, 0, sizeof p);
     pthread_mutex_init(&p.lock, NULL);
-    p.frame = frame;
+    p.frame = frame; p.lz4 = lz4;
     u8 *ib = xmalloc((size_t)batch * frame), *ob = xmalloc((size_t)batch * frame);
     p.in = ib; p.out = ob; p.outlen = xmalloc(batch * sizeof(u32));
     pthread_t *th = xmalloc(sizeof(pthread_t) * (size_t)threads);
@@ -220,7 +244,7 @@ static int cmd_compress(const char *in, const char *out, int threads, u32 frame)
     }
     index[n] = (u32)(pos >> align);
     u8 h[24] = { 0 };
-    memcpy(h, "CISO", 4); put32(h + 4, 0x18); put64(h + 8, size); put32(h + 16, frame); h[20] = 1; h[21] = (u8)align;
+    memcpy(h, lz4 ? "ZISO" : "CISO", 4); put32(h + 4, 0x18); put64(h + 8, size); put32(h + 16, frame); h[20] = 1; h[21] = (u8)align;
     wr(o, h, 24, 0, part);
     u8 *raw = xmalloc(((size_t)n + 1) * 4);
     for (u32 i = 0; i <= n; i++) put32(raw + 4 * i, index[i]);
@@ -289,19 +313,18 @@ static int cmd_info(const char *in)
     cso_t c; cso_open(&c, in);
     u32 stored = 0;
     for (u32 i = 0; i < c.nframes; i++) stored += (c.index[i] >> 31);
-    printf("format\tcso\nversion\t1\niso_size\t%llu\nfile_size\t%llu\nframe_size\t%u\nframes\t%u\nstored_frames\t%u\nalignment\t%u\n",
-           (unsigned long long)c.size, (unsigned long long)c.filesize, c.frame, c.nframes, stored, c.align);
+    printf("format\t%s\nversion\t1\niso_size\t%llu\nfile_size\t%llu\nframe_size\t%u\nframes\t%u\nstored_frames\t%u\nalignment\t%u\n",
+           c.lz4 ? "zso" : "cso", (unsigned long long)c.size, (unsigned long long)c.filesize, c.frame, c.nframes, stored, c.align);
     /* the game: PSP_GAME/PARAM.SFO would say; the volume ID at 0x8028 is quick */
     if (c.size > 0x8080) {
         u8 *b = xmalloc(c.frame > 0x800 ? c.frame : 0x800);
         u32 f = 0x8000 / c.frame;
         if (!cso_frame(&c, f, b)) {
             const u8 *v = b + (0x8000 - (u64)f * c.frame);
-            if (!memcmp(v + 8, "PSP GAME", 8)) {
-                char id[33] = { 0 }; memcpy(id, v + 40, 32);
-                for (int i = 31; i >= 0 && (id[i] == ' ' || !id[i]); i--) id[i] = 0;
-                printf("platform\tpsp\nvolume_id\t%s\n", id);
-            }
+            char id[33] = { 0 }; memcpy(id, v + 40, 32);
+            for (int i = 31; i >= 0 && (id[i] == ' ' || !id[i]); i--) id[i] = 0;
+            if (!memcmp(v + 1, "CD001", 5) && !memcmp(v + 8, "PSP GAME", 8)) printf("platform\tpsp\nvolume_id\t%s\n", id);
+            else if (!memcmp(v + 1, "CD001", 5) && !memcmp(v + 8, "PLAYSTATION", 11)) printf("platform\tps2\nvolume_id\t%s\n", id);
         }
         free(b);
     }
@@ -325,11 +348,12 @@ static int cmd_verify(const char *in)
 
 static void usage(void)
 {
-    fputs("Usage: csotool compress [-j <threads>] [-b <frame size, 2048>] <in.iso> <out.cso>\n"
-          "       csotool decompress <in.cso> <out.iso>\n"
-          "       csotool info|verify <in.cso>\n"
-          "       csotool hash <in.cso|in.iso>\n"
-          "PSP disc images as CSO (version 1: PSPs with custom firmware, PPSSPP). Lossless.\n", stderr);
+    fputs("Usage: csotool compress [-j <threads>] [-b <frame size, 2048>] <in.iso> <out.cso|out.zso>\n"
+          "       csotool decompress <in.cso|in.zso> <out.iso>\n"
+          "       csotool info|verify <in.cso|in.zso>\n"
+          "       csotool hash <in.cso|in.zso|in.iso>\n"
+          "Disc images as CSO (version 1: PSPs with custom firmware, PPSSPP) or ZSO\n"
+          "(LZ4: Open PS2 Loader, PSP ARK, PCSX2); .zso output makes a ZSO. Lossless.\n", stderr);
     exit(2);
 }
 
